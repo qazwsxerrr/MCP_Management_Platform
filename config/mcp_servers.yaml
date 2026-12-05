@@ -1,0 +1,23 @@
+# 下游 MCP 服务注册清单与网关基础参数
+# 增删改或启停下游 MCP 服务仅需调整本文件并同步至 PostgreSQL mcp_server 表
+
+gateway:
+  default_top_k: 5
+  max_top_k: 10
+  min_score: 0.60
+  schema_desc_max_len: 80
+  inline_enum_max_items: 10
+  stripped_fields:
+    - tenant_id
+    - user_id
+    - operator_id
+    - trace_id
+
+servers:
+  - server_name: mock_fleet
+    display_name: Mock 100 工具验证舰队
+    transport: streamable-http
+    url: http://127.0.0.1:8002/mcp
+    is_enabled: true
+    timeout_sec: 30
+    description: 架构验证用的 100 个跨业务域 Mock MCP 工具服务

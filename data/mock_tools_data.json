@@ -1,0 +1,4709 @@
+[
+  {
+    "tool_name": "order_fulfillment_track",
+    "server_name": "mock_fleet",
+    "domain": "order",
+    "action": "read",
+    "description": "查询订单履约与干线物流实时轨迹，返回承运商、干线节点、当前所在分拨中心及预计送达时间（适用订单号追踪干线运输进度）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "description": "订单编号，例如 ORD_9981；用于查询对应订单在履约中心、承运商分拨节点及干线物流全链路的实时签收状态、在途轨迹事件、中转仓停留时长与预计送达时间等完整履约信息（此字段完整说明刻意超过八十个字符用于验证网关精简截断规则）。",
+          "minLength": 3
+        },
+        "include_raw_events": {
+          "type": "boolean",
+          "description": "是否返回承运商原始扫描事件列表",
+          "default": false
+        },
+        "segment_type": {
+          "type": "string",
+          "description": "物流段过滤类型",
+          "enum": [
+            "all",
+            "trunk",
+            "last_mile",
+            "customs"
+          ]
+        }
+      },
+      "required": [
+        "order_no"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "support",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "order_no": "ORD_9981",
+        "segment_type": "trunk"
+      }
+    ],
+    "constraints": [
+      "仅支持查询近 180 天内的订单履约物流轨迹"
+    ],
+    "confused_pair": "logistics_waybill_trace",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "order_buyer_profile_get",
+    "server_name": "mock_fleet",
+    "domain": "order",
+    "action": "read",
+    "description": "根据订单编号反查该笔订单下单买家的联系画像、收货地址等级与风控标签（以订单为主键查买家信息，不查历史订单列表）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "description": "订单编号，例如 ORD_9981",
+          "minLength": 3
+        },
+        "mask_phone": {
+          "type": "boolean",
+          "description": "是否对买家手机号脱敏返回",
+          "default": true
+        }
+      },
+      "required": [
+        "order_no"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "support",
+      "admin"
+    ],
+    "examples": [
+      {
+        "order_no": "ORD_9981",
+        "mask_phone": true
+      }
+    ],
+    "constraints": [
+      "仅返回与该订单关联的买家快照信息"
+    ],
+    "confused_pair": "user_order_history_list",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "order_detail_get",
+    "server_name": "mock_fleet",
+    "domain": "order",
+    "action": "read",
+    "description": "按订单号查询订单基础明细，包括商品行、成交金额、优惠分摊、订单状态与下单时间。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "description": "订单编号",
+          "minLength": 3
+        },
+        "include_items": {
+          "type": "boolean",
+          "description": "是否包含商品明细行",
+          "default": true
+        }
+      },
+      "required": [
+        "order_no"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "order_no": "ORD_9981",
+        "include_items": true
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "order_payment_status_get",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "order_payment_status_get",
+    "server_name": "mock_fleet",
+    "domain": "order",
+    "action": "read",
+    "description": "查询订单支付状态、支付渠道、第三方交易流水号及实付金额（聚焦收款支付状态而非商品明细）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "description": "订单编号",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "order_no"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "order_no": "ORD_9981"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "order_detail_get",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "order_status_list",
+    "server_name": "mock_fleet",
+    "domain": "order",
+    "action": "read",
+    "description": "按订单状态和时间窗口筛选订单摘要列表，用于客服巡检或异常积压排查。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "description": "订单状态枚举",
+          "enum": [
+            "pending_pay",
+            "paid",
+            "shipped",
+            "delivered",
+            "cancelled",
+            "refunding"
+          ]
+        },
+        "days": {
+          "type": "integer",
+          "description": "回溯天数",
+          "minimum": 1,
+          "maximum": 90,
+          "default": 7
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最大返回条数",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 20
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "status": "shipped",
+        "days": 7
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "order_cancel_execute",
+    "server_name": "mock_fleet",
+    "domain": "order",
+    "action": "write",
+    "description": "取消尚未出库的订单并触发释放预占库存，已发货订单请走售后退货流程。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "description": "待取消订单编号",
+          "minLength": 3
+        },
+        "cancel_reason": {
+          "type": "string",
+          "description": "取消原因分类",
+          "enum": [
+            "buyer_request",
+            "out_of_stock",
+            "payment_timeout",
+            "risk_control"
+          ]
+        },
+        "remark": {
+          "type": "string",
+          "description": "补充取消说明"
+        }
+      },
+      "required": [
+        "order_no",
+        "cancel_reason"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "support",
+      "admin"
+    ],
+    "examples": [
+      {
+        "order_no": "ORD_9981",
+        "cancel_reason": "buyer_request"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "order_aftersale_return_create",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "order_aftersale_return_create",
+    "server_name": "mock_fleet",
+    "domain": "order",
+    "action": "write",
+    "description": "为已签收或已发货订单创建售后退货申请单，生成退货寄回地址与 RMA 编号。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "description": "订单编号",
+          "minLength": 3
+        },
+        "sku_code": {
+          "type": "string",
+          "description": "申请退货的 SKU 编码",
+          "minLength": 2
+        },
+        "return_reason": {
+          "type": "string",
+          "description": "退货原因",
+          "enum": [
+            "damaged",
+            "wrong_item",
+            "not_needed",
+            "quality_issue"
+          ]
+        },
+        "quantity": {
+          "type": "integer",
+          "description": "退货数量",
+          "minimum": 1,
+          "maximum": 999
+        }
+      },
+      "required": [
+        "order_no",
+        "sku_code",
+        "return_reason",
+        "quantity"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "order_no": "ORD_9981",
+        "sku_code": "SKU-1001",
+        "return_reason": "damaged",
+        "quantity": 1
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "order_cancel_execute",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "order_address_modify",
+    "server_name": "mock_fleet",
+    "domain": "order",
+    "action": "write",
+    "description": "修改未揽收订单的收货地址与收件人联系方式，已出库拦截需另行发起物流改派。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "description": "订单编号",
+          "minLength": 3
+        },
+        "receiver_name": {
+          "type": "string",
+          "description": "新收件人姓名",
+          "minLength": 1
+        },
+        "receiver_phone": {
+          "type": "string",
+          "description": "新收件人手机号",
+          "minLength": 7
+        },
+        "full_address": {
+          "type": "string",
+          "description": "完整收货地址",
+          "minLength": 5
+        }
+      },
+      "required": [
+        "order_no",
+        "receiver_name",
+        "receiver_phone",
+        "full_address"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "order_no": "ORD_9981",
+        "receiver_name": "张三",
+        "receiver_phone": "13800138000",
+        "full_address": "上海市浦东新区张江路88号"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "order_invoice_issue",
+    "server_name": "mock_fleet",
+    "domain": "order",
+    "action": "write",
+    "description": "为已完成订单开具电子普通发票或增值税专用发票并返回开票申请单号。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "description": "订单编号",
+          "minLength": 3
+        },
+        "invoice_type": {
+          "type": "string",
+          "description": "发票类型",
+          "enum": [
+            "personal_e_invoice",
+            "company_e_invoice",
+            "vat_special"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "description": "发票抬头",
+          "minLength": 1
+        },
+        "tax_no": {
+          "type": "string",
+          "description": "企业税号（企业发票必填）"
+        }
+      },
+      "required": [
+        "order_no",
+        "invoice_type",
+        "title"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "order_no": "ORD_9981",
+        "invoice_type": "personal_e_invoice",
+        "title": "个人"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "order_split_packages_get",
+    "server_name": "mock_fleet",
+    "domain": "order",
+    "action": "read",
+    "description": "查询拆单发货后的子包裹清单及每个子包裹包含的 SKU 与对应运单号。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "description": "母订单编号",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "order_no"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "order_no": "ORD_9981"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "order_note_append",
+    "server_name": "mock_fleet",
+    "domain": "order",
+    "action": "write",
+    "description": "向指定订单追加客服或运营内部备注记录，不对外展示给买家。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "description": "订单编号",
+          "minLength": 3
+        },
+        "note_content": {
+          "type": "string",
+          "description": "备注正文内容",
+          "minLength": 1
+        },
+        "priority": {
+          "type": "string",
+          "description": "备注级别",
+          "enum": [
+            "normal",
+            "high",
+            "urgent"
+          ]
+        }
+      },
+      "required": [
+        "order_no",
+        "note_content"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "order_no": "ORD_9981",
+        "note_content": "买家要求周末派送",
+        "priority": "normal"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "order_risk_score_check",
+    "server_name": "mock_fleet",
+    "domain": "order",
+    "action": "read",
+    "description": "获取订单实时反欺诈风控评分、命中规则列表与建议处置动作。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "description": "订单编号",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "order_no"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "risk",
+      "admin"
+    ],
+    "examples": [
+      {
+        "order_no": "ORD_9981"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "order_sla_breach_list",
+    "server_name": "mock_fleet",
+    "domain": "order",
+    "action": "read",
+    "description": "查询当前超时未发货或承诺时效即将违约的预警订单清单。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "warehouse_code": {
+          "type": "string",
+          "description": "仓库编码（可选）"
+        },
+        "hours_threshold": {
+          "type": "integer",
+          "description": "距离超时阈值小时数",
+          "minimum": 1,
+          "maximum": 72,
+          "default": 12
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "hours_threshold": 12
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "order_draft_delete",
+    "server_name": "mock_fleet",
+    "domain": "order",
+    "action": "delete",
+    "description": "删除 B2B 渠道尚未正式提交的草稿订单记录（已提交正式订单不可删除）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "draft_order_id": {
+          "type": "string",
+          "description": "草稿订单ID",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "draft_order_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "support",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "draft_order_id": "DRF_10021"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "inventory_stock_lock",
+    "server_name": "mock_fleet",
+    "domain": "inventory",
+    "action": "write",
+    "description": "为指定订单在目标仓库预占锁定 SKU 可售库存，防止并发超卖（必填校验与上下文回显核心工具）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sku_code": {
+          "type": "string",
+          "description": "商品 SKU 编码，例如 SKU-IPHONE16-256",
+          "minLength": 2
+        },
+        "warehouse_code": {
+          "type": "string",
+          "description": "仓库编码，例如 WH-SH-01",
+          "minLength": 2
+        },
+        "quantity": {
+          "type": "integer",
+          "description": "需要锁定的正整数库存数量",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "order_no": {
+          "type": "string",
+          "description": "关联锁定单据或订单编号",
+          "minLength": 3
+        },
+        "ttl_minutes": {
+          "type": "integer",
+          "description": "锁库超时自动释放分钟数",
+          "minimum": 5,
+          "maximum": 1440,
+          "default": 30
+        }
+      },
+      "required": [
+        "sku_code",
+        "warehouse_code",
+        "quantity",
+        "order_no"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "warehouse",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "sku_code": "SKU-1001",
+        "warehouse_code": "WH-SH-01",
+        "quantity": 2,
+        "order_no": "ORD_9981"
+      }
+    ],
+    "constraints": [
+      "quantity 必须为正整数且不超过仓库当前可用库存"
+    ],
+    "confused_pair": "inventory_stock_release",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "inventory_stock_release",
+    "server_name": "mock_fleet",
+    "domain": "inventory",
+    "action": "write",
+    "description": "释放指定锁库单号或订单已预占的库存，使其恢复为可售状态。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "lock_id": {
+          "type": "string",
+          "description": "锁库单号或关联订单号",
+          "minLength": 3
+        },
+        "reason": {
+          "type": "string",
+          "description": "释放原因",
+          "enum": [
+            "order_cancelled",
+            "timeout",
+            "manual_adjust"
+          ]
+        }
+      },
+      "required": [
+        "lock_id",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "warehouse",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "lock_id": "LOCK_8821",
+        "reason": "order_cancelled"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "inventory_stock_lock",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "inventory_available_query",
+    "server_name": "mock_fleet",
+    "domain": "inventory",
+    "action": "read",
+    "description": "查询单个 SKU 在全国各仓或指定仓的实时可售库存、锁定库存与在途库存。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sku_code": {
+          "type": "string",
+          "description": "商品 SKU 编码",
+          "minLength": 2
+        },
+        "warehouse_code": {
+          "type": "string",
+          "description": "仓库编码（留空返回全部仓库汇总）"
+        }
+      },
+      "required": [
+        "sku_code"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "sku_code": "SKU-1001",
+        "warehouse_code": "WH-SH-01"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "inventory_safety_threshold_get",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "inventory_safety_threshold_get",
+    "server_name": "mock_fleet",
+    "domain": "inventory",
+    "action": "read",
+    "description": "查询 SKU 的安全库存预警线、补货提前期（Lead Time）及日均消耗速率配置，不返回实时剩余件数。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sku_code": {
+          "type": "string",
+          "description": "商品 SKU 编码",
+          "minLength": 2
+        },
+        "warehouse_code": {
+          "type": "string",
+          "description": "仓库编码"
+        }
+      },
+      "required": [
+        "sku_code"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "sku_code": "SKU-1001"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "inventory_available_query",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "inventory_transfer_create",
+    "server_name": "mock_fleet",
+    "domain": "inventory",
+    "action": "write",
+    "description": "创建跨仓调拨单，将指定数量的 SKU 从调出仓调往调入仓。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sku_code": {
+          "type": "string",
+          "description": "SKU 编码",
+          "minLength": 2
+        },
+        "from_warehouse": {
+          "type": "string",
+          "description": "调出仓编码",
+          "minLength": 2
+        },
+        "to_warehouse": {
+          "type": "string",
+          "description": "调入仓编码",
+          "minLength": 2
+        },
+        "quantity": {
+          "type": "integer",
+          "description": "调拨数量",
+          "minimum": 1,
+          "maximum": 50000
+        }
+      },
+      "required": [
+        "sku_code",
+        "from_warehouse",
+        "to_warehouse",
+        "quantity"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "warehouse",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "sku_code": "SKU-1001",
+        "from_warehouse": "WH-SH-01",
+        "to_warehouse": "WH-BJ-02",
+        "quantity": 100
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "inventory_batch_expiry_list",
+    "server_name": "mock_fleet",
+    "domain": "inventory",
+    "action": "read",
+    "description": "查询临期或即将过期的批次库存清单，便于及时促销清仓或下架报损。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "warehouse_code": {
+          "type": "string",
+          "description": "仓库编码",
+          "minLength": 2
+        },
+        "expire_within_days": {
+          "type": "integer",
+          "description": "距离过期剩余天数上限",
+          "minimum": 1,
+          "maximum": 365,
+          "default": 30
+        }
+      },
+      "required": [
+        "warehouse_code"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "warehouse_code": "WH-SH-01",
+        "expire_within_days": 30
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "inventory_stock_adjust",
+    "server_name": "mock_fleet",
+    "domain": "inventory",
+    "action": "write",
+    "description": "执行盘点盈亏后的库存台账手工调整（盘盈增加或盘亏扣减）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sku_code": {
+          "type": "string",
+          "description": "SKU 编码",
+          "minLength": 2
+        },
+        "warehouse_code": {
+          "type": "string",
+          "description": "仓库编码",
+          "minLength": 2
+        },
+        "delta": {
+          "type": "integer",
+          "description": "库存变更增量（正数盘盈，负数盘亏）"
+        },
+        "audit_ticket": {
+          "type": "string",
+          "description": "盘点审批工单号",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "sku_code",
+        "warehouse_code",
+        "delta",
+        "audit_ticket"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "warehouse",
+      "admin"
+    ],
+    "examples": [
+      {
+        "sku_code": "SKU-1001",
+        "warehouse_code": "WH-SH-01",
+        "delta": -3,
+        "audit_ticket": "AUD-2026-01"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "inventory_inbound_asn_get",
+    "server_name": "mock_fleet",
+    "domain": "inventory",
+    "action": "read",
+    "description": "查询供应商采购入库预约单（ASN）的收货进度、质检合格数与上架状态。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "asn_no": {
+          "type": "string",
+          "description": "入库预约单号",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "asn_no"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "asn_no": "ASN_20260501"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "inventory_sku_spec_get",
+    "server_name": "mock_fleet",
+    "domain": "inventory",
+    "action": "read",
+    "description": "查询 SKU 物理规格信息（重量、长宽高、温层要求、条形码及类目编码）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sku_code": {
+          "type": "string",
+          "description": "SKU 编码",
+          "minLength": 2
+        }
+      },
+      "required": [
+        "sku_code"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "sku_code": "SKU-1001"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "inventory_warehouse_capacity_get",
+    "server_name": "mock_fleet",
+    "domain": "inventory",
+    "action": "read",
+    "description": "查询仓库库容利用率、剩余可用库位数及当日出库峰值承载情况。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "warehouse_code": {
+          "type": "string",
+          "description": "仓库编码（含超过10项枚举，测试精简规则不内联超大枚举）",
+          "enum": [
+            "WH-SH-01",
+            "WH-SH-02",
+            "WH-BJ-01",
+            "WH-BJ-02",
+            "WH-GZ-01",
+            "WH-SZ-01",
+            "WH-CD-01",
+            "WH-WH-01",
+            "WH-HZ-01",
+            "WH-NJ-01",
+            "WH-XA-01",
+            "WH-TJ-01"
+          ]
+        }
+      },
+      "required": [
+        "warehouse_code"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "warehouse_code": "WH-SH-01"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "inventory_replenish_plan_list",
+    "server_name": "mock_fleet",
+    "domain": "inventory",
+    "action": "read",
+    "description": "获取系统基于销量预测生成的智能补货建议清单。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "category_code": {
+          "type": "string",
+          "description": "商品类目编码"
+        },
+        "urgency": {
+          "type": "string",
+          "description": "紧急程度",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "urgency": "high"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "inventory_damaged_report_create",
+    "server_name": "mock_fleet",
+    "domain": "inventory",
+    "action": "write",
+    "description": "登记仓内残次品或破损货品报损单，将其从良品库存隔离至残次品库位。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sku_code": {
+          "type": "string",
+          "description": "SKU 编码",
+          "minLength": 2
+        },
+        "warehouse_code": {
+          "type": "string",
+          "description": "仓库编码",
+          "minLength": 2
+        },
+        "quantity": {
+          "type": "integer",
+          "description": "残次品数量",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "damage_type": {
+          "type": "string",
+          "description": "破损类型",
+          "enum": [
+            "package_broken",
+            "expired",
+            "water_damage",
+            "missing_parts"
+          ]
+        }
+      },
+      "required": [
+        "sku_code",
+        "warehouse_code",
+        "quantity",
+        "damage_type"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "warehouse",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "sku_code": "SKU-1001",
+        "warehouse_code": "WH-SH-01",
+        "quantity": 2,
+        "damage_type": "package_broken"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "inventory_reserve_rule_delete",
+    "server_name": "mock_fleet",
+    "domain": "inventory",
+    "action": "delete",
+    "description": "删除已过期的活动大促库存专属预留规则，释放回公共可售池。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "rule_id": {
+          "type": "string",
+          "description": "预留规则ID",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "rule_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "warehouse",
+      "admin"
+    ],
+    "examples": [
+      {
+        "rule_id": "RES_PROMO_618"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "user_order_history_list",
+    "server_name": "mock_fleet",
+    "domain": "user",
+    "action": "read",
+    "description": "根据客户/会员编号查询该用户历史全部订单列表与消费频次统计（以用户为主键查历史订单，不接收订单号）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识，例如 CUST_8801",
+          "minLength": 3
+        },
+        "status_filter": {
+          "type": "string",
+          "description": "订单状态过滤",
+          "enum": [
+            "all",
+            "paid",
+            "completed",
+            "refunded"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "description": "返回最近订单条数",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 10
+        }
+      },
+      "required": [
+        "customer_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "support",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801",
+        "status_filter": "all",
+        "limit": 10
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "order_buyer_profile_get",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "user_profile_get",
+    "server_name": "mock_fleet",
+    "domain": "user",
+    "action": "read",
+    "description": "根据客户编号查询用户基础资料、注册渠道、实名认证状态及偏好语言。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "customer_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "user_membership_tier_get",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "user_membership_tier_get",
+    "server_name": "mock_fleet",
+    "domain": "user",
+    "action": "read",
+    "description": "查询客户当前 VIP 会员等级、成长值进度、积分余额与会员权益到期日。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "customer_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "user_profile_get",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "user_points_adjust",
+    "server_name": "mock_fleet",
+    "domain": "user",
+    "action": "write",
+    "description": "为指定客户补发或扣减会员积分，需注明业务原因与工单依据。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识",
+          "minLength": 3
+        },
+        "points_delta": {
+          "type": "integer",
+          "description": "积分增减值（正数发放，负数扣减）"
+        },
+        "reason": {
+          "type": "string",
+          "description": "变动原因说明",
+          "minLength": 2
+        }
+      },
+      "required": [
+        "customer_id",
+        "points_delta",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "support",
+      "marketing",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801",
+        "points_delta": 500,
+        "reason": "物流延迟补偿"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "user_address_book_list",
+    "server_name": "mock_fleet",
+    "domain": "user",
+    "action": "read",
+    "description": "查询客户名下维护的常用收货地址簿及默认地址标记。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "customer_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "user_tag_assign",
+    "server_name": "mock_fleet",
+    "domain": "user",
+    "action": "write",
+    "description": "为客户打上运营分群或客服服务标签（如高价值客户、敏感客诉等）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识",
+          "minLength": 3
+        },
+        "tags": {
+          "type": "array",
+          "description": "待添加标签列表",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "customer_id",
+        "tags"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "marketing",
+      "support",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801",
+        "tags": [
+          "vip_care",
+          "fast_track"
+        ]
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "user_ticket_history_list",
+    "server_name": "mock_fleet",
+    "domain": "user",
+    "action": "read",
+    "description": "查询客户历史客服工单、投诉记录及满意度评分明细。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识",
+          "minLength": 3
+        },
+        "days": {
+          "type": "integer",
+          "description": "查询最近天数",
+          "minimum": 1,
+          "maximum": 365,
+          "default": 90
+        }
+      },
+      "required": [
+        "customer_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801",
+        "days": 90
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "user_blacklist_status_check",
+    "server_name": "mock_fleet",
+    "domain": "user",
+    "action": "read",
+    "description": "检查客户是否处于羊毛党、恶意拒收或支付风控黑名单中。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "customer_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "risk",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "user_session_revoke",
+    "server_name": "mock_fleet",
+    "domain": "user",
+    "action": "write",
+    "description": "强制注销指定客户所有终端的登录会话令牌，用于账号被盗应急处置。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识",
+          "minLength": 3
+        },
+        "reason": {
+          "type": "string",
+          "description": "注销原因",
+          "enum": [
+            "account_compromised",
+            "user_request",
+            "compliance"
+          ]
+        }
+      },
+      "required": [
+        "customer_id",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "support",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801",
+        "reason": "account_compromised"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "user_contact_update",
+    "server_name": "mock_fleet",
+    "domain": "user",
+    "action": "write",
+    "description": "更新客户的绑定邮箱或通知手机号（需先通过身份核验）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识",
+          "minLength": 3
+        },
+        "email": {
+          "type": "string",
+          "description": "新电子邮箱"
+        },
+        "phone": {
+          "type": "string",
+          "description": "新手机号"
+        }
+      },
+      "required": [
+        "customer_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "support",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801",
+        "email": "alice@example.com"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "user_notification_send",
+    "server_name": "mock_fleet",
+    "domain": "user",
+    "action": "write",
+    "description": "通过短信、App 推送或邮件向客户发送模板化服务通知。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识",
+          "minLength": 3
+        },
+        "channel": {
+          "type": "string",
+          "description": "通知渠道",
+          "enum": [
+            "sms",
+            "push",
+            "email"
+          ]
+        },
+        "template_code": {
+          "type": "string",
+          "description": "消息模板编码",
+          "minLength": 2
+        }
+      },
+      "required": [
+        "customer_id",
+        "channel",
+        "template_code"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801",
+        "channel": "sms",
+        "template_code": "TPL_DELIVERY_DELAY"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "user_device_list",
+    "server_name": "mock_fleet",
+    "domain": "user",
+    "action": "read",
+    "description": "查询客户近期活跃登录设备指纹、操作系统版本及最近登录地区。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "customer_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "support",
+      "risk",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "user_consent_withdraw",
+    "server_name": "mock_fleet",
+    "domain": "user",
+    "action": "delete",
+    "description": "撤回客户的营销隐私授权同意记录，停止个性化广告与外呼触达。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识",
+          "minLength": 3
+        },
+        "scope": {
+          "type": "string",
+          "description": "撤回范围",
+          "enum": [
+            "marketing_sms",
+            "personalized_ads",
+            "all"
+          ]
+        }
+      },
+      "required": [
+        "customer_id",
+        "scope"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "support",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801",
+        "scope": "marketing_sms"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "finance_account_balance_deduct",
+    "server_name": "mock_fleet",
+    "domain": "finance",
+    "action": "write",
+    "description": "从指定商户或企业资金账户直接扣减可用余额并生成财务记账凭证（高敏资金操作，仅限 finance 与 admin 角色可见可调）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "account_id": {
+          "type": "string",
+          "description": "企业资金账户ID",
+          "minLength": 3
+        },
+        "amount": {
+          "type": "number",
+          "description": "扣款金额（单位：元，必须大于 0）",
+          "minimum": 0.01,
+          "maximum": 1000000
+        },
+        "currency": {
+          "type": "string",
+          "description": "币种代码",
+          "enum": [
+            "CNY",
+            "USD",
+            "EUR"
+          ]
+        },
+        "biz_order_no": {
+          "type": "string",
+          "description": "关联业务单号或审批号",
+          "minLength": 3
+        },
+        "remark": {
+          "type": "string",
+          "description": "财务记账摘要",
+          "minLength": 2
+        }
+      },
+      "required": [
+        "account_id",
+        "amount",
+        "currency",
+        "biz_order_no",
+        "remark"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "finance",
+      "admin"
+    ],
+    "examples": [
+      {
+        "account_id": "ACC_CORP_001",
+        "amount": 250.0,
+        "currency": "CNY",
+        "biz_order_no": "SETTLE_889",
+        "remark": "违约金扣款"
+      }
+    ],
+    "constraints": [
+      "仅 finance/admin 角色可见；单笔扣款不可超过账户可用余额"
+    ],
+    "confused_pair": "finance_account_balance_get",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "finance_account_balance_get",
+    "server_name": "mock_fleet",
+    "domain": "finance",
+    "action": "read",
+    "description": "只读查询企业或商户资金账户的可用余额、冻结金额及待结算金额，不发生资金变动。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "account_id": {
+          "type": "string",
+          "description": "资金账户ID",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "account_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "finance",
+      "admin"
+    ],
+    "examples": [
+      {
+        "account_id": "ACC_CORP_001"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "finance_account_balance_deduct",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "finance_batch_refund",
+    "server_name": "mock_fleet",
+    "domain": "finance",
+    "action": "write",
+    "description": "批量向多笔订单原路发起资金退款（高危策略代表工具：一期将对总金额超限触发审批拦截）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "batch_no": {
+          "type": "string",
+          "description": "批量退款批次号",
+          "minLength": 3
+        },
+        "order_nos": {
+          "type": "array",
+          "description": "待退款订单号列表",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "total_amount": {
+          "type": "number",
+          "description": "本批次退款总金额（元）",
+          "minimum": 0.01
+        },
+        "reason": {
+          "type": "string",
+          "description": "批量退款原因",
+          "minLength": 2
+        }
+      },
+      "required": [
+        "batch_no",
+        "order_nos",
+        "total_amount",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "finance",
+      "admin"
+    ],
+    "examples": [
+      {
+        "batch_no": "REF_BATCH_01",
+        "order_nos": [
+          "ORD_9981",
+          "ORD_9982"
+        ],
+        "total_amount": 1200.0,
+        "reason": "活动价差统一退还"
+      }
+    ],
+    "constraints": [
+      "单批次金额超过 5000 元需财务总监复核审批"
+    ],
+    "confused_pair": "finance_single_refund_status_get",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "finance_single_refund_status_get",
+    "server_name": "mock_fleet",
+    "domain": "finance",
+    "action": "read",
+    "description": "查询单笔订单退款单的处理进度、渠道到账时间及失败原因（只读查询，不发起退款）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "refund_no": {
+          "type": "string",
+          "description": "退款单号或原订单号",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "refund_no"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "support",
+      "finance",
+      "admin"
+    ],
+    "examples": [
+      {
+        "refund_no": "RF_20260501"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "finance_batch_refund",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "finance_settlement_bill_list",
+    "server_name": "mock_fleet",
+    "domain": "finance",
+    "action": "read",
+    "description": "查询商户周期性结算对账单列表与应结净额明细。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "merchant_id": {
+          "type": "string",
+          "description": "商户编号",
+          "minLength": 3
+        },
+        "month": {
+          "type": "string",
+          "description": "账期月份，格式 YYYY-MM",
+          "pattern": "^\\d{4}-\\d{2}$"
+        }
+      },
+      "required": [
+        "merchant_id",
+        "month"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "finance",
+      "admin"
+    ],
+    "examples": [
+      {
+        "merchant_id": "MCH_1001",
+        "month": "2026-11"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "finance_ledger_entry_list",
+    "server_name": "mock_fleet",
+    "domain": "finance",
+    "action": "read",
+    "description": "查询指定资金账户的借贷流水明细与凭证号。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "account_id": {
+          "type": "string",
+          "description": "资金账户ID",
+          "minLength": 3
+        },
+        "days": {
+          "type": "integer",
+          "description": "查询天数",
+          "minimum": 1,
+          "maximum": 90,
+          "default": 14
+        }
+      },
+      "required": [
+        "account_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "finance",
+      "admin"
+    ],
+    "examples": [
+      {
+        "account_id": "ACC_CORP_001",
+        "days": 14
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "finance_reconcile_diff_list",
+    "server_name": "mock_fleet",
+    "domain": "finance",
+    "action": "read",
+    "description": "获取支付渠道对账差异单（长款/短款/掉单）明细列表。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "channel": {
+          "type": "string",
+          "description": "支付渠道",
+          "enum": [
+            "alipay",
+            "wechatpay",
+            "unionpay",
+            "stripe"
+          ]
+        },
+        "bill_date": {
+          "type": "string",
+          "description": "对账日期 YYYY-MM-DD",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      },
+      "required": [
+        "channel",
+        "bill_date"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "finance",
+      "admin"
+    ],
+    "examples": [
+      {
+        "channel": "alipay",
+        "bill_date": "2026-12-01"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "finance_payout_schedule_get",
+    "server_name": "mock_fleet",
+    "domain": "finance",
+    "action": "read",
+    "description": "查询供应商或商户打款排期计划及打款银行账户掩码信息。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "merchant_id": {
+          "type": "string",
+          "description": "商户编号",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "merchant_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "finance",
+      "admin"
+    ],
+    "examples": [
+      {
+        "merchant_id": "MCH_1001"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "finance_tax_rate_query",
+    "server_name": "mock_fleet",
+    "domain": "finance",
+    "action": "read",
+    "description": "按商品税收分类编码查询适用增值税税率与免税政策标识。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "tax_category_code": {
+          "type": "string",
+          "description": "税收分类编码",
+          "minLength": 4
+        }
+      },
+      "required": [
+        "tax_category_code"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "finance",
+      "admin"
+    ],
+    "examples": [
+      {
+        "tax_category_code": "109051101"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "finance_credit_limit_get",
+    "server_name": "mock_fleet",
+    "domain": "finance",
+    "action": "read",
+    "description": "查询 B2B 账期客户的授信总额、已用额度及逾期账款金额。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "enterprise_id": {
+          "type": "string",
+          "description": "企业客户ID",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "enterprise_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "finance",
+      "admin"
+    ],
+    "examples": [
+      {
+        "enterprise_id": "ENT_501"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "finance_voucher_export",
+    "server_name": "mock_fleet",
+    "domain": "finance",
+    "action": "read",
+    "description": "导出指定账期的 ERP 记账凭证汇总文件元信息与校验摘要。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "period": {
+          "type": "string",
+          "description": "会计期间 YYYY-MM",
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "erp_format": {
+          "type": "string",
+          "description": "ERP 导出格式",
+          "enum": [
+            "sap",
+            "kingdee",
+            "yonyou"
+          ]
+        }
+      },
+      "required": [
+        "period",
+        "erp_format"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "finance",
+      "admin"
+    ],
+    "examples": [
+      {
+        "period": "2026-11",
+        "erp_format": "kingdee"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "finance_deposit_freeze",
+    "server_name": "mock_fleet",
+    "domain": "finance",
+    "action": "write",
+    "description": "冻结商户保证金账户中的指定金额用于争议赔付担保。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "merchant_id": {
+          "type": "string",
+          "description": "商户编号",
+          "minLength": 3
+        },
+        "amount": {
+          "type": "number",
+          "description": "冻结金额（元）",
+          "minimum": 1.0
+        },
+        "case_no": {
+          "type": "string",
+          "description": "争议案件号",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "merchant_id",
+        "amount",
+        "case_no"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "finance",
+      "admin"
+    ],
+    "examples": [
+      {
+        "merchant_id": "MCH_1001",
+        "amount": 1000.0,
+        "case_no": "CASE_209"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "finance_draft_voucher_delete",
+    "server_name": "mock_fleet",
+    "domain": "finance",
+    "action": "delete",
+    "description": "作废删除尚未过账的财务草稿凭证。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "voucher_id": {
+          "type": "string",
+          "description": "草稿凭证ID",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "voucher_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "finance",
+      "admin"
+    ],
+    "examples": [
+      {
+        "voucher_id": "VCH_DRAFT_91"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "logistics_waybill_trace",
+    "server_name": "mock_fleet",
+    "domain": "logistics",
+    "action": "read",
+    "description": "按快递承运商运单号直接查询物流轨迹（输入必须是快递运单号如 SF123456，而非平台订单号）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "waybill_no": {
+          "type": "string",
+          "description": "快递承运商运单号，例如 SF1029384756",
+          "minLength": 5
+        },
+        "carrier_code": {
+          "type": "string",
+          "description": "承运商编码",
+          "enum": [
+            "sf",
+            "jd",
+            "yto",
+            "zto",
+            "ems",
+            "dhl"
+          ]
+        }
+      },
+      "required": [
+        "waybill_no",
+        "carrier_code"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "support",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "waybill_no": "SF1029384756",
+        "carrier_code": "sf"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "order_fulfillment_track",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "logistics_carrier_rate_quote",
+    "server_name": "mock_fleet",
+    "domain": "logistics",
+    "action": "read",
+    "description": "根据起止城市、包裹重量与时效产品测算各承运商运费报价与预计时效。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "origin_city": {
+          "type": "string",
+          "description": "始发城市",
+          "minLength": 2
+        },
+        "dest_city": {
+          "type": "string",
+          "description": "目的城市",
+          "minLength": 2
+        },
+        "weight_kg": {
+          "type": "number",
+          "description": "包裹计费重量（千克）",
+          "minimum": 0.1,
+          "maximum": 1000.0
+        },
+        "service_level": {
+          "type": "string",
+          "description": "时效等级",
+          "enum": [
+            "standard",
+            "express",
+            "same_day"
+          ]
+        }
+      },
+      "required": [
+        "origin_city",
+        "dest_city",
+        "weight_kg"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "origin_city": "上海",
+        "dest_city": "北京",
+        "weight_kg": 2.5,
+        "service_level": "express"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "logistics_pickup_schedule",
+    "server_name": "mock_fleet",
+    "domain": "logistics",
+    "action": "write",
+    "description": "预约快递员上门揽件取件时间窗口并返回预约回执编号。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "warehouse_code": {
+          "type": "string",
+          "description": "发货仓或取件地址编码",
+          "minLength": 2
+        },
+        "carrier_code": {
+          "type": "string",
+          "description": "承运商编码",
+          "enum": [
+            "sf",
+            "jd",
+            "yto",
+            "zto"
+          ]
+        },
+        "pickup_slot": {
+          "type": "string",
+          "description": "预约揽件时间段，如 2026-12-06 14:00-16:00",
+          "minLength": 8
+        },
+        "package_count": {
+          "type": "integer",
+          "description": "预计包裹数量",
+          "minimum": 1,
+          "maximum": 5000
+        }
+      },
+      "required": [
+        "warehouse_code",
+        "carrier_code",
+        "pickup_slot",
+        "package_count"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "warehouse_code": "WH-SH-01",
+        "carrier_code": "sf",
+        "pickup_slot": "2026-12-06 14:00-16:00",
+        "package_count": 35
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "logistics_intercept_request",
+    "server_name": "mock_fleet",
+    "domain": "logistics",
+    "action": "write",
+    "description": "向承运商发起在途包裹拦截退回申请，拦截成功后包裹将原路退回发货仓。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "waybill_no": {
+          "type": "string",
+          "description": "快递运单号",
+          "minLength": 5
+        },
+        "carrier_code": {
+          "type": "string",
+          "description": "承运商编码",
+          "enum": [
+            "sf",
+            "jd",
+            "yto",
+            "zto"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "description": "拦截原因",
+          "minLength": 2
+        }
+      },
+      "required": [
+        "waybill_no",
+        "carrier_code",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "support",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "waybill_no": "SF1029384756",
+        "carrier_code": "sf",
+        "reason": "买家取消订单"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "logistics_reroute_request",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "logistics_reroute_request",
+    "server_name": "mock_fleet",
+    "domain": "logistics",
+    "action": "write",
+    "description": "向承运商申请将已发出的在途包裹改派至新的收货地址（不退回发货仓）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "waybill_no": {
+          "type": "string",
+          "description": "快递运单号",
+          "minLength": 5
+        },
+        "carrier_code": {
+          "type": "string",
+          "description": "承运商编码",
+          "enum": [
+            "sf",
+            "jd",
+            "yto",
+            "zto"
+          ]
+        },
+        "new_address": {
+          "type": "string",
+          "description": "改派新地址",
+          "minLength": 5
+        }
+      },
+      "required": [
+        "waybill_no",
+        "carrier_code",
+        "new_address"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "support",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "waybill_no": "SF1029384756",
+        "carrier_code": "sf",
+        "new_address": "北京市朝阳区建国路100号"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "logistics_intercept_request",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "logistics_hub_congestion_get",
+    "server_name": "mock_fleet",
+    "domain": "logistics",
+    "action": "read",
+    "description": "查询全国主要干线分拨中心当前的拥堵指数、积压件数与天气影响预警。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "hub_code": {
+          "type": "string",
+          "description": "分拨中心编码，如 HUB-HZ-01",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "hub_code"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "hub_code": "HUB-HZ-01"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "logistics_claim_create",
+    "server_name": "mock_fleet",
+    "domain": "logistics",
+    "action": "write",
+    "description": "就丢件或运输破损包裹向承运商发起物流理赔工单。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "waybill_no": {
+          "type": "string",
+          "description": "快递运单号",
+          "minLength": 5
+        },
+        "claim_type": {
+          "type": "string",
+          "description": "理赔类型",
+          "enum": [
+            "lost",
+            "damaged",
+            "delay_penalty"
+          ]
+        },
+        "claim_amount": {
+          "type": "number",
+          "description": "索赔金额（元）",
+          "minimum": 1.0
+        }
+      },
+      "required": [
+        "waybill_no",
+        "claim_type",
+        "claim_amount"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "support",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "waybill_no": "SF1029384756",
+        "claim_type": "lost",
+        "claim_amount": 399.0
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "logistics_customs_status_get",
+    "server_name": "mock_fleet",
+    "domain": "logistics",
+    "action": "read",
+    "description": "查询跨境包裹的海关申报清关状态、查验通知及关税缴纳信息。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "waybill_no": {
+          "type": "string",
+          "description": "跨境运单号",
+          "minLength": 5
+        }
+      },
+      "required": [
+        "waybill_no"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "waybill_no": "DHL99887766"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "logistics_delivery_proof_get",
+    "server_name": "mock_fleet",
+    "domain": "logistics",
+    "action": "read",
+    "description": "获取包裹妥投电子签收凭证（POD）摘要、签收人类型与签收时间戳。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "waybill_no": {
+          "type": "string",
+          "description": "快递运单号",
+          "minLength": 5
+        }
+      },
+      "required": [
+        "waybill_no"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "waybill_no": "SF1029384756"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "logistics_linehaul_eta_predict",
+    "server_name": "mock_fleet",
+    "domain": "logistics",
+    "action": "read",
+    "description": "预测指定干线线路发车后的预计到达时间与准点率置信区间。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "origin_hub": {
+          "type": "string",
+          "description": "始发分拨中心编码",
+          "minLength": 3
+        },
+        "dest_hub": {
+          "type": "string",
+          "description": "目的分拨中心编码",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "origin_hub",
+        "dest_hub"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "origin_hub": "HUB-SH-01",
+        "dest_hub": "HUB-BJ-01"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "logistics_carrier_sla_report",
+    "server_name": "mock_fleet",
+    "domain": "logistics",
+    "action": "read",
+    "description": "查询承运商近 30 天揽收及时率、干线准点率与客诉破损率考核报表。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "carrier_code": {
+          "type": "string",
+          "description": "承运商编码",
+          "enum": [
+            "sf",
+            "jd",
+            "yto",
+            "zto",
+            "ems"
+          ]
+        },
+        "days": {
+          "type": "integer",
+          "description": "统计周期天数",
+          "minimum": 7,
+          "maximum": 90,
+          "default": 30
+        }
+      },
+      "required": [
+        "carrier_code"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "carrier_code": "sf",
+        "days": 30
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "logistics_waybill_cancel",
+    "server_name": "mock_fleet",
+    "domain": "logistics",
+    "action": "delete",
+    "description": "取消已取号但尚未实际打印发运的电子面单号，避免产生空号计费。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "waybill_no": {
+          "type": "string",
+          "description": "待回收电子面单号",
+          "minLength": 5
+        },
+        "carrier_code": {
+          "type": "string",
+          "description": "承运商编码",
+          "enum": [
+            "sf",
+            "jd",
+            "yto",
+            "zto"
+          ]
+        }
+      },
+      "required": [
+        "waybill_no",
+        "carrier_code"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "warehouse",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "waybill_no": "SF1029384756",
+        "carrier_code": "sf"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "marketing_coupon_issue",
+    "server_name": "mock_fleet",
+    "domain": "marketing",
+    "action": "write",
+    "description": "向指定客户定向发放单张优惠券并返回发券流水号（实际发放优惠券动作）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识",
+          "minLength": 3
+        },
+        "coupon_template_id": {
+          "type": "string",
+          "description": "优惠券模板ID",
+          "minLength": 3
+        },
+        "reason": {
+          "type": "string",
+          "description": "发券场景说明",
+          "minLength": 2
+        }
+      },
+      "required": [
+        "customer_id",
+        "coupon_template_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "marketing",
+      "support",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801",
+        "coupon_template_id": "CPN_50OFF",
+        "reason": "客诉关怀"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "marketing_coupon_eligibility_check",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "marketing_coupon_eligibility_check",
+    "server_name": "mock_fleet",
+    "domain": "marketing",
+    "action": "read",
+    "description": "仅校验客户是否满足某张优惠券的领取门槛与限领规则，不执行实际发券。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "客户唯一标识",
+          "minLength": 3
+        },
+        "coupon_template_id": {
+          "type": "string",
+          "description": "优惠券模板ID",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "customer_id",
+        "coupon_template_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801",
+        "coupon_template_id": "CPN_50OFF"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "marketing_coupon_issue",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "marketing_campaign_metrics_get",
+    "server_name": "mock_fleet",
+    "domain": "marketing",
+    "action": "read",
+    "description": "查询营销活动实时的曝光量、点击转化率、核销成本及 ROI 指标。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "campaign_id": {
+          "type": "string",
+          "description": "营销活动ID",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "campaign_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "campaign_id": "CMP_DOUBLE12"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "marketing_campaign_config_get",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "marketing_campaign_config_get",
+    "server_name": "mock_fleet",
+    "domain": "marketing",
+    "action": "read",
+    "description": "查询营销活动规则配置（生效起止时间、满减阶梯、适用商品池与预算上限），不含投放效果数据。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "campaign_id": {
+          "type": "string",
+          "description": "营销活动ID",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "campaign_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "campaign_id": "CMP_DOUBLE12"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "marketing_campaign_metrics_get",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "marketing_flashsale_slot_list",
+    "server_name": "mock_fleet",
+    "domain": "marketing",
+    "action": "read",
+    "description": "查询未来 7 天秒杀坑位排期、剩余可报名名额及锁定折扣门槛。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "channel": {
+          "type": "string",
+          "description": "投放频道",
+          "enum": [
+            "app_home",
+            "mini_program",
+            "live_room"
+          ]
+        }
+      },
+      "required": [
+        "channel"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "channel": "app_home"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "marketing_segment_size_estimate",
+    "server_name": "mock_fleet",
+    "domain": "marketing",
+    "action": "read",
+    "description": "根据客群筛选条件预估圈选人数与近 30 天活跃占比。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "segment_code": {
+          "type": "string",
+          "description": "客群规则编码",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "segment_code"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "segment_code": "SEG_HIGH_VALUE_90D"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "marketing_promo_price_simulate",
+    "server_name": "mock_fleet",
+    "domain": "marketing",
+    "action": "read",
+    "description": "模拟计算多个满减、券与会员折扣叠加后的最终到手价与毛利率预警。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sku_code": {
+          "type": "string",
+          "description": "SKU 编码",
+          "minLength": 2
+        },
+        "quantity": {
+          "type": "integer",
+          "description": "购买件数",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 1
+        },
+        "coupon_template_id": {
+          "type": "string",
+          "description": "叠加优惠券模板ID（可选）"
+        }
+      },
+      "required": [
+        "sku_code"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "sku_code": "SKU-1001",
+        "quantity": 2
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "marketing_push_task_create",
+    "server_name": "mock_fleet",
+    "domain": "marketing",
+    "action": "write",
+    "description": "创建定时人群触达推送任务并提交合规频控审核。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "segment_code": {
+          "type": "string",
+          "description": "目标客群编码",
+          "minLength": 3
+        },
+        "channel": {
+          "type": "string",
+          "description": "推送渠道",
+          "enum": [
+            "push",
+            "sms",
+            "wechat_template"
+          ]
+        },
+        "schedule_time": {
+          "type": "string",
+          "description": "计划发送时间 ISO8601",
+          "minLength": 10
+        },
+        "content_title": {
+          "type": "string",
+          "description": "推送标题",
+          "minLength": 2
+        }
+      },
+      "required": [
+        "segment_code",
+        "channel",
+        "schedule_time",
+        "content_title"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "marketing",
+      "admin"
+    ],
+    "examples": [
+      {
+        "segment_code": "SEG_VIP",
+        "channel": "push",
+        "schedule_time": "2026-12-06T10:00:00+08:00",
+        "content_title": "会员专享日开启"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "marketing_banner_publish",
+    "server_name": "mock_fleet",
+    "domain": "marketing",
+    "action": "write",
+    "description": "发布或切换首页金刚区/轮播位营销 Banner 物料配置。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "slot_id": {
+          "type": "string",
+          "description": "展位ID",
+          "minLength": 2
+        },
+        "creative_id": {
+          "type": "string",
+          "description": "素材ID",
+          "minLength": 2
+        },
+        "priority": {
+          "type": "integer",
+          "description": "排序优先级",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 10
+        }
+      },
+      "required": [
+        "slot_id",
+        "creative_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "marketing",
+      "admin"
+    ],
+    "examples": [
+      {
+        "slot_id": "HOME_TOP_1",
+        "creative_id": "CRT_2026_12"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "marketing_referral_reward_get",
+    "server_name": "mock_fleet",
+    "domain": "marketing",
+    "action": "read",
+    "description": "查询裂变拉新活动中推荐人的成功邀请人数及奖励发放状态。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "推荐人客户ID",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "customer_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "customer_id": "CUST_8801"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "marketing_abtest_result_get",
+    "server_name": "mock_fleet",
+    "domain": "marketing",
+    "action": "read",
+    "description": "查询营销落地页或推荐位 A/B 实验的置信度与核心指标提升对比。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "experiment_id": {
+          "type": "string",
+          "description": "实验ID",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "experiment_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "experiment_id": "EXP_CHECKOUT_V2"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "marketing_coupon_revoke",
+    "server_name": "mock_fleet",
+    "domain": "marketing",
+    "action": "delete",
+    "description": "撤销作废客户账户中尚未核销的错发优惠券实例。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "coupon_instance_id": {
+          "type": "string",
+          "description": "优惠券实例ID",
+          "minLength": 3
+        },
+        "reason": {
+          "type": "string",
+          "description": "作废原因",
+          "minLength": 2
+        }
+      },
+      "required": [
+        "coupon_instance_id",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "marketing",
+      "admin"
+    ],
+    "examples": [
+      {
+        "coupon_instance_id": "CPN_INST_901",
+        "reason": "运营误发回收"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "bi_raw_sql_query",
+    "server_name": "mock_fleet",
+    "domain": "bi",
+    "action": "read",
+    "description": "在分析型数仓上执行自定义只读 SQL 查询并返回结果集（高危策略代表工具：一期将使用 sqlparse 拦截 DROP/TRUNCATE/ALTER/DELETE 等写操作）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sql": {
+          "type": "string",
+          "description": "待执行的 SQL 查询语句（仅允许 SELECT 只读查询）",
+          "minLength": 6
+        },
+        "database": {
+          "type": "string",
+          "description": "目标数仓逻辑库",
+          "enum": [
+            "dw_trade",
+            "dw_logistics",
+            "dw_marketing"
+          ]
+        },
+        "max_rows": {
+          "type": "integer",
+          "description": "最大返回行数",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 100
+        }
+      },
+      "required": [
+        "sql",
+        "database"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "bi",
+      "analyst",
+      "admin"
+    ],
+    "examples": [
+      {
+        "sql": "SELECT domain, COUNT(*) FROM dws_order_daily GROUP BY domain LIMIT 10",
+        "database": "dw_trade",
+        "max_rows": 100
+      }
+    ],
+    "constraints": [
+      "严禁执行 DDL/DML 语句（DROP/TRUNCATE/ALTER/DELETE/UPDATE）"
+    ],
+    "confused_pair": "bi_kpi_dashboard_get",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "bi_kpi_dashboard_get",
+    "server_name": "mock_fleet",
+    "domain": "bi",
+    "action": "read",
+    "description": "读取预聚合的经营驾驶舱标准化 KPI 指标（GMV、单量、退货率、毛利率），无需编写 SQL。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "date_range": {
+          "type": "string",
+          "description": "统计时间窗",
+          "enum": [
+            "today",
+            "yesterday",
+            "last_7d",
+            "last_30d",
+            "mtd"
+          ]
+        },
+        "business_line": {
+          "type": "string",
+          "description": "业务线",
+          "enum": [
+            "all",
+            "retail",
+            "b2b",
+            "cross_border"
+          ]
+        }
+      },
+      "required": [
+        "date_range"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "bi",
+      "analyst",
+      "admin"
+    ],
+    "examples": [
+      {
+        "date_range": "last_7d",
+        "business_line": "all"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "bi_raw_sql_query",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "bi_gmv_trend_query",
+    "server_name": "mock_fleet",
+    "domain": "bi",
+    "action": "read",
+    "description": "按日或按小时查询 GMV 成交额与支付转化趋势序列数据。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "granularity": {
+          "type": "string",
+          "description": "时间粒度",
+          "enum": [
+            "hour",
+            "day",
+            "week"
+          ]
+        },
+        "days": {
+          "type": "integer",
+          "description": "回溯天数",
+          "minimum": 1,
+          "maximum": 180,
+          "default": 14
+        }
+      },
+      "required": [
+        "granularity"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "granularity": "day",
+        "days": 14
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "bi_funnel_conversion_get",
+    "server_name": "mock_fleet",
+    "domain": "bi",
+    "action": "read",
+    "description": "查询浏览→加购→下单→支付全链路转化漏斗及各环节流失率。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "platform": {
+          "type": "string",
+          "description": "终端平台",
+          "enum": [
+            "all",
+            "ios",
+            "android",
+            "web",
+            "mini_program"
+          ]
+        },
+        "date": {
+          "type": "string",
+          "description": "统计日期 YYYY-MM-DD",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      },
+      "required": [
+        "platform",
+        "date"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "platform": "all",
+        "date": "2026-12-04"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "bi_cohort_retention_get",
+    "server_name": "mock_fleet",
+    "domain": "bi",
+    "action": "read",
+    "description": "查询新客首单后的 7 日、30 日、90 日复购留存矩阵。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "cohort_month": {
+          "type": "string",
+          "description": "首购月份 YYYY-MM",
+          "pattern": "^\\d{4}-\\d{2}$"
+        }
+      },
+      "required": [
+        "cohort_month"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "cohort_month": "2026-10"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "bi_sku_sales_rank_list",
+    "server_name": "mock_fleet",
+    "domain": "bi",
+    "action": "read",
+    "description": "查询指定类目下销量或销售额排名前列的爆款 SKU 榜单。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "category_code": {
+          "type": "string",
+          "description": "类目编码",
+          "minLength": 2
+        },
+        "sort_by": {
+          "type": "string",
+          "description": "排序口径",
+          "enum": [
+            "gmv",
+            "units",
+            "profit"
+          ]
+        },
+        "top_n": {
+          "type": "integer",
+          "description": "榜单条数",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 20
+        }
+      },
+      "required": [
+        "category_code",
+        "sort_by"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "category_code": "CAT_3C",
+        "sort_by": "gmv",
+        "top_n": 10
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "bi_anomaly_alert_list",
+    "server_name": "mock_fleet",
+    "domain": "bi",
+    "action": "read",
+    "description": "查询经营指标波动异常检测告警列表（如支付成功率骤降、退款率飙升）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "severity": {
+          "type": "string",
+          "description": "告警级别",
+          "enum": [
+            "all",
+            "warning",
+            "critical"
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "severity": "critical"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "bi_table_lineage_get",
+    "server_name": "mock_fleet",
+    "domain": "bi",
+    "action": "read",
+    "description": "查询数仓表上下游血缘依赖关系、负责同学及最近一次 ETL 产出时间。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "table_name": {
+          "type": "string",
+          "description": "数仓表全名，如 dw_trade.dws_order_daily",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "table_name"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "bi",
+      "analyst",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "table_name": "dw_trade.dws_order_daily"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "bi_metric_definition_get",
+    "server_name": "mock_fleet",
+    "domain": "bi",
+    "action": "read",
+    "description": "查询指标口径词典中的正式业务定义、计算公式与排除规则。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "metric_code": {
+          "type": "string",
+          "description": "指标编码，如 net_gmv",
+          "minLength": 2
+        }
+      },
+      "required": [
+        "metric_code"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "examples": [
+      {
+        "metric_code": "net_gmv"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "bi_report_snapshot_create",
+    "server_name": "mock_fleet",
+    "domain": "bi",
+    "action": "write",
+    "description": "生成指定报表当前数据的静态快照并归档供周报评审引用。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "report_id": {
+          "type": "string",
+          "description": "报表ID",
+          "minLength": 3
+        },
+        "snapshot_label": {
+          "type": "string",
+          "description": "快照标签",
+          "minLength": 2
+        }
+      },
+      "required": [
+        "report_id",
+        "snapshot_label"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "bi",
+      "analyst",
+      "admin"
+    ],
+    "examples": [
+      {
+        "report_id": "RPT_WEEKLY_OPS",
+        "snapshot_label": "2026-W49"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "bi_dataset_refresh_trigger",
+    "server_name": "mock_fleet",
+    "domain": "bi",
+    "action": "write",
+    "description": "手动触发 BI 加速数据集增量刷新任务。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "dataset_id": {
+          "type": "string",
+          "description": "数据集ID",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "dataset_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "bi",
+      "admin"
+    ],
+    "examples": [
+      {
+        "dataset_id": "DS_TRADE_RT"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "bi_temp_table_drop",
+    "server_name": "mock_fleet",
+    "domain": "bi",
+    "action": "delete",
+    "description": "清理分析沙箱库中已过期的临时中间表释放存储配额。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "temp_table_name": {
+          "type": "string",
+          "description": "沙箱临时表名（必须以 tmp_ 开头）",
+          "pattern": "^tmp_[a-zA-Z0-9_]+$"
+        }
+      },
+      "required": [
+        "temp_table_name"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "bi",
+      "admin"
+    ],
+    "examples": [
+      {
+        "temp_table_name": "tmp_q4_cohort_check"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "ops_server_file_tail",
+    "server_name": "mock_fleet",
+    "domain": "ops",
+    "action": "read",
+    "description": "读取指定应用服务器日志或配置文件尾部若干行内容（高危策略代表工具：一期将限制仅允许访问白名单目录，拦截路径穿越）。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "description": "目标主机名或实例IP",
+          "minLength": 3
+        },
+        "file_path": {
+          "type": "string",
+          "description": "待读取文件绝对路径，例如 /var/log/app/gateway.log",
+          "minLength": 3
+        },
+        "lines": {
+          "type": "integer",
+          "description": "读取尾部行数",
+          "minimum": 1,
+          "maximum": 500,
+          "default": 100
+        }
+      },
+      "required": [
+        "host",
+        "file_path"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "host": "gw-prod-01",
+        "file_path": "/var/log/app/gateway.log",
+        "lines": 50
+      }
+    ],
+    "constraints": [
+      "仅允许访问 /var/log/app/ 与 /data/tenant/ 下的受控日志路径"
+    ],
+    "confused_pair": "ops_log_search_query",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "ops_log_search_query",
+    "server_name": "mock_fleet",
+    "domain": "ops",
+    "action": "read",
+    "description": "在集中式日志平台按关键词、服务名与时间窗口检索结构化应用日志，不直接访问服务器本地文件。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "service_name": {
+          "type": "string",
+          "description": "微服务名称",
+          "minLength": 2
+        },
+        "keyword": {
+          "type": "string",
+          "description": "检索关键词或错误码",
+          "minLength": 1
+        },
+        "minutes": {
+          "type": "integer",
+          "description": "回溯分钟数",
+          "minimum": 1,
+          "maximum": 1440,
+          "default": 30
+        }
+      },
+      "required": [
+        "service_name",
+        "keyword"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "service_name": "order-service",
+        "keyword": "TimeoutError",
+        "minutes": 30
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "ops_server_file_tail",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "ops_service_health_check",
+    "server_name": "mock_fleet",
+    "domain": "ops",
+    "action": "read",
+    "description": "检查微服务的实时健康探针状态、实例存活数、CPU/内存占用与 P99 延迟。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "service_name": {
+          "type": "string",
+          "description": "微服务名称",
+          "minLength": 2
+        },
+        "env": {
+          "type": "string",
+          "description": "部署环境",
+          "enum": [
+            "dev",
+            "staging",
+            "prod"
+          ]
+        }
+      },
+      "required": [
+        "service_name"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "service_name": "mcp-gateway",
+        "env": "prod"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "ops_service_deploy_history_list",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "ops_service_deploy_history_list",
+    "server_name": "mock_fleet",
+    "domain": "ops",
+    "action": "read",
+    "description": "查询微服务近期发布变更记录、镜像版本、发布人及回滚状态，不返回实时运行负载。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "service_name": {
+          "type": "string",
+          "description": "微服务名称",
+          "minLength": 2
+        },
+        "limit": {
+          "type": "integer",
+          "description": "返回发布条数",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 10
+        }
+      },
+      "required": [
+        "service_name"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "service_name": "mcp-gateway",
+        "limit": 5
+      }
+    ],
+    "constraints": [],
+    "confused_pair": "ops_service_health_check",
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "ops_alert_incident_list",
+    "server_name": "mock_fleet",
+    "domain": "ops",
+    "action": "read",
+    "description": "查询当前未恢复的监控告警事件及值班响应状态。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "severity": {
+          "type": "string",
+          "description": "告警等级",
+          "enum": [
+            "P0",
+            "P1",
+            "P2",
+            "all"
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "severity": "P0"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "ops_pod_restart_trigger",
+    "server_name": "mock_fleet",
+    "domain": "ops",
+    "action": "write",
+    "description": "对异常卡死的 Kubernetes Pod 执行滚动平滑重启。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "description": "K8s 命名空间",
+          "minLength": 2
+        },
+        "pod_name": {
+          "type": "string",
+          "description": "Pod 名称",
+          "minLength": 3
+        },
+        "reason": {
+          "type": "string",
+          "description": "重启原因",
+          "minLength": 2
+        }
+      },
+      "required": [
+        "namespace",
+        "pod_name",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "namespace": "trade-prod",
+        "pod_name": "order-svc-7d8f9",
+        "reason": "内存泄漏应急恢复"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "ops_cache_key_purge",
+    "server_name": "mock_fleet",
+    "domain": "ops",
+    "action": "delete",
+    "description": "清理 Redis 缓存集群中匹配指定前缀的失效缓存键。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "cluster": {
+          "type": "string",
+          "description": "缓存集群名称",
+          "enum": [
+            "gateway-cache",
+            "session-cache",
+            "catalog-cache"
+          ]
+        },
+        "key_prefix": {
+          "type": "string",
+          "description": "键前缀（禁止使用 * 全量清空）",
+          "minLength": 3
+        }
+      },
+      "required": [
+        "cluster",
+        "key_prefix"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "cluster": "catalog-cache",
+        "key_prefix": "sku:price:"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "ops_db_slow_query_list",
+    "server_name": "mock_fleet",
+    "domain": "ops",
+    "action": "read",
+    "description": "获取 PostgreSQL 数据库近期慢查询 Top SQL 与执行耗时统计。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "db_instance": {
+          "type": "string",
+          "description": "数据库实例名",
+          "minLength": 2
+        },
+        "min_ms": {
+          "type": "integer",
+          "description": "慢查询耗时阈值（毫秒）",
+          "minimum": 50,
+          "maximum": 60000,
+          "default": 500
+        }
+      },
+      "required": [
+        "db_instance"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "db_instance": "ai-postgres",
+        "min_ms": 500
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "ops_feature_flag_toggle",
+    "server_name": "mock_fleet",
+    "domain": "ops",
+    "action": "write",
+    "description": "切换运行时灰度特性开关的启用状态或灰度放量百分比。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "flag_key": {
+          "type": "string",
+          "description": "特性开关标识",
+          "minLength": 3
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "是否开启"
+        },
+        "rollout_percent": {
+          "type": "integer",
+          "description": "放量比例 0~100",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 100
+        }
+      },
+      "required": [
+        "flag_key",
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "flag_key": "enable_bm25_hybrid",
+        "enabled": true,
+        "rollout_percent": 50
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "ops_cert_expiry_check",
+    "server_name": "mock_fleet",
+    "domain": "ops",
+    "action": "read",
+    "description": "检查线上域名 TLS/SSL 证书剩余有效期与自动续签状态。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "domain_name": {
+          "type": "string",
+          "description": "域名",
+          "minLength": 4
+        }
+      },
+      "required": [
+        "domain_name"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "domain_name": "api.example.com"
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  },
+  {
+    "tool_name": "ops_rate_limit_rule_update",
+    "server_name": "mock_fleet",
+    "domain": "ops",
+    "action": "write",
+    "description": "调整网关接口的 QPS 限流阈值与突发容量保护策略。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "route_key": {
+          "type": "string",
+          "description": "路由标识",
+          "minLength": 2
+        },
+        "qps_limit": {
+          "type": "integer",
+          "description": "每秒允许最大请求数",
+          "minimum": 1,
+          "maximum": 100000
+        }
+      },
+      "required": [
+        "route_key",
+        "qps_limit"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "ops",
+      "admin"
+    ],
+    "examples": [
+      {
+        "route_key": "order_fulfillment_track",
+        "qps_limit": 500
+      }
+    ],
+    "constraints": [],
+    "confused_pair": null,
+    "schema_version": "1.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true
+  }
+]

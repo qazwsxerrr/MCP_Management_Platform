@@ -1,0 +1,28 @@
+# Python 虚拟环境与缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 本地缓存与模型权重 (D 盘缓存目录)
+.cache/
+
+# 敏感环境变量与运行日志
+.env
+.env.local
+*.log
+logs/
+
+# Docker 本地数据卷
+pgdata/
+redisdata/
+
+# IDE 配置
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

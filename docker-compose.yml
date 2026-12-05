@@ -1,0 +1,28 @@
+# PostgreSQL 由公共基建栈 D:\ai_code\ai-infra (ai-postgres) 统一提供
+# 本项目仅保留专属纯缓存 Redis（LRU 淘汰策略，与 RAG 的持久化队列 Redis 隔离）
+services:
+  mcp-redis:
+    image: redis:7-alpine
+    container_name: mcp-redis
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - mcp_redisdata:/data
+    networks:
+      - mcp-internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  mcp_redisdata:
+
+networks:
+  mcp-internal:
+    driver: bridge
+  ai-infra-net:
+    external: true
