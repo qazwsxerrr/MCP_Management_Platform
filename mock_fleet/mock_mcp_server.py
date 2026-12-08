@@ -14,10 +14,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import random
-import sys
 import time
-from datetime import datetime, timezone
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -28,13 +28,9 @@ from loguru import logger
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
 from config.logging import setup_logging
-from config.settings import get_settings
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_PATH = PROJECT_ROOT / "data" / "mock_tools_data.json"
 
 
@@ -69,111 +65,20 @@ def _extract_audit_headers() -> dict[str, str]:
         return {}
 
 
-def _generate_business_payload(tool_name: str, domain: str, action: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    """为关键代表工具和各业务域构造高仿真结构化业务响应。"""
-    now_iso = datetime.now(timezone.utc).isoformat()
-
-    if tool_name == "order_fulfillment_track":
-        order_no = arguments.get("order_no", "UNKNOWN")
-        return {
-            "order_no": order_no,
-            "carrier": "顺丰干线冷链/快运",
-            "waybill_no": f"SF{abs(hash(order_no)) % 10**10:010d}",
-            "current_status": "IN_TRUNK_TRANSIT",
-            "current_location": "南京禄口干线分拨中心",
-            "next_hub": "北京顺义分拨中心",
-            "eta": "2026-12-06 18:00:00+08:00",
-            "timeline": [
-                {"time": "2026-12-04 20:15:00+08:00", "node": "上海嘉定仓已完成打包出库"},
-                {"time": "2026-12-05 03:40:00+08:00", "node": "干线班车发往南京禄口分拨中心"},
-                {"time": "2026-12-05 14:20:00+08:00", "node": "已到达南京禄口干线分拨中心，装车发往北京中"},
-            ],
-        }
-
-    if tool_name == "order_buyer_profile_get":
-        order_no = arguments.get("order_no", "UNKNOWN")
-        return {
-            "order_no": order_no,
-            "customer_id": "CUST_8801",
-            "buyer_name": "林清禾",
-            "phone": "138****8000" if arguments.get("mask_phone", True) else "13800138000",
-            "address_level": "一线城市核心区",
-            "risk_tags": ["low_risk", "repeat_buyer"],
-        }
-
-    if tool_name == "user_order_history_list":
-        customer_id = arguments.get("customer_id", "UNKNOWN")
-        return {
-            "customer_id": customer_id,
-            "total_orders": 2,
-            "orders": [
-                {"order_no": "ORD_9981", "status": "shipped", "amount": 599.0, "created_at": "2026-12-04"},
-                {"order_no": "ORD_9640", "status": "delivered", "amount": 189.0, "created_at": "2026-11-22"},
-            ],
-        }
-
-    if tool_name == "inventory_stock_lock":
-        return {
-            "lock_id": f"LOCK_{abs(hash((arguments.get('sku_code'), arguments.get('order_no')))) % 100000:05d}",
-            "sku_code": arguments.get("sku_code"),
-            "warehouse_code": arguments.get("warehouse_code"),
-            "locked_quantity": arguments.get("quantity"),
-            "order_no": arguments.get("order_no"),
-            "ttl_minutes": arguments.get("ttl_minutes", 30),
-            "status": "LOCKED",
-            "locked_at": now_iso,
-        }
-
-    if tool_name == "finance_account_balance_deduct":
-        return {
-            "voucher_no": f"VCH_{abs(hash(arguments.get('biz_order_no', ''))) % 1000000:06d}",
-            "account_id": arguments.get("account_id"),
-            "deducted_amount": arguments.get("amount"),
-            "currency": arguments.get("currency"),
-            "remaining_balance": 128500.00,
-            "status": "DEDUCTED",
-            "processed_at": now_iso,
-        }
-
-    if tool_name == "bi_raw_sql_query":
-        return {
-            "database": arguments.get("database"),
-            "executed_sql": arguments.get("sql"),
-            "row_count": 2,
-            "rows": [
-                {"domain": "order", "count": 1420},
-                {"domain": "inventory", "count": 860},
-            ],
-        }
-
-    if tool_name == "ops_server_file_tail":
-        return {
-            "host": arguments.get("host"),
-            "file_path": arguments.get("file_path"),
-            "returned_lines": min(int(arguments.get("lines", 100)), 3),
-            "content": [
-                "2026-12-05 20:30:01 INFO gateway ready",
-                "2026-12-05 20:31:12 INFO downstream health=ok",
-            ],
-        }
-
-    if tool_name == "finance_batch_refund":
-        return {
-            "batch_no": arguments.get("batch_no"),
-            "order_count": len(arguments.get("order_nos", [])),
-            "total_amount": arguments.get("total_amount"),
-            "status": "ACCEPTED",
-            "accepted_at": now_iso,
-        }
-
-    return {
-        "status": "success",
-        "domain": domain,
-        "action": action,
-        "tool_name": tool_name,
-        "echo_arguments": arguments,
-        "timestamp": now_iso,
-    }
+def _generate_mock_payload(tool: "MockFleetTool", arguments: dict[str, Any]) -> dict[str, Any]:
+    """固定夹具与入参回显；不访问实际文件、数据库或第三方账户。"""
+    payload = deepcopy(tool.mock_response)
+    if tool.mock_behavior == "large_result":
+        # 显式的大结果样本，留给网关结果治理与上下文预算测试。
+        payload["rows"] = [{"row_id": i, "detail": "mock-export-" * 100} for i in range(200)]
+    payload.update({
+        "mock": True,
+        "source_profile": tool.source_profile,
+        "domain": tool.domain,
+        "tool_name": tool.name,
+        "echo_arguments": deepcopy(arguments),
+    })
+    return payload
 
 
 class MockFleetTool(Tool):
@@ -181,11 +86,17 @@ class MockFleetTool(Tool):
 
     domain: str
     action: str
+    source_profile: str
+    mock_behavior: str
+    mock_response: dict[str, Any]
 
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
         start = time.perf_counter()
-        delay_sec = random.uniform(0.05, 0.20)
+        delay_sec = 0.75 if self.mock_behavior == "slow" else random.uniform(0.05, 0.20)
         await asyncio.sleep(delay_sec)
+
+        if self.mock_behavior == "error":
+            raise RuntimeError("MOCK_DOWNSTREAM_UNAVAILABLE: 显式下游故障夹具")
 
         raw_meta = _extract_meta_dict()
         audit_headers = _extract_audit_headers()
@@ -195,7 +106,7 @@ class MockFleetTool(Tool):
             "trace_id": raw_meta.get("trace_id"),
         }
 
-        payload = _generate_business_payload(self.name, self.domain, self.action, arguments)
+        payload = _generate_mock_payload(self, arguments)
         elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
         payload["_runtime_audit"] = {
             "server_name": "mock_fleet",
@@ -217,7 +128,7 @@ def create_mock_mcp_server(data_path: Path | None = None) -> FastMCP:
     tool_defs: list[dict[str, Any]] = json.loads(source.read_text(encoding="utf-8"))
     mcp = FastMCP(
         name="mcp-mock-fleet",
-        instructions="MCP 管理平台架构验证用下游 100 工具 Mock 舰队",
+        instructions="多来源 MCP 验证数据：10 能力域、20 种模拟来源、100 个 Mock 工具；所有结果为测试夹具，无真实副作用",
     )
 
     for item in tool_defs:
@@ -227,6 +138,10 @@ def create_mock_mcp_server(data_path: Path | None = None) -> FastMCP:
             parameters=item["input_schema"],
             domain=item["domain"],
             action=item["action"],
+            source_profile=item["source_profile"],
+            mock_behavior=item["mock_behavior"],
+            mock_response=item["mock_response"],
+            meta={"mock": True, "source_profile": item["source_profile"], "domain": item["domain"]},
         )
         mcp.add_tool(tool)
 
@@ -245,8 +160,7 @@ def create_mock_mcp_server(data_path: Path | None = None) -> FastMCP:
 
 
 async def serve(host: str = "127.0.0.1", port: int = 8002) -> None:
-    settings = get_settings()
-    setup_logging(settings.log_level)
+    setup_logging(os.getenv("LOG_LEVEL", "INFO"))
     mcp = create_mock_mcp_server()
     logger.info("启动下游 Mock MCP 服务: http://{}:{}/mcp (stateless_http=True)", host, port)
     await mcp.run_http_async(

@@ -7,6 +7,7 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+*.egg-info/
 
 # 本地缓存与模型权重 (D 盘缓存目录)
 .cache/

@@ -15,9 +15,9 @@ gateway:
 
 servers:
   - server_name: mock_fleet
-    display_name: Mock 100 工具验证舰队
+    display_name: 多来源 MCP 100 工具验证集
     transport: streamable-http
     url: http://127.0.0.1:8002/mcp
     is_enabled: true
     timeout_sec: 30
-    description: 架构验证用的 100 个跨业务域 Mock MCP 工具服务
+    description: 10 个能力域、20 种模拟来源的 100 工具；来源标签仅用于模拟，统一运行于独立 Mock MCP 服务

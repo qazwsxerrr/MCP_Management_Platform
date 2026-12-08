@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mcp-management-platform"
+version = "0.1.0"
+description = "无状态 MCP 管理网关、多来源工具检索与 LangChain/LangGraph 智能体平台"
+requires-python = ">=3.12"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["agent*", "config*", "gateway*", "mock_fleet*", "scripts*"]

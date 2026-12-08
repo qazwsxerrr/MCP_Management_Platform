@@ -2,35 +2,25 @@
 
 from __future__ import annotations
 
-import asyncio
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Iterator
 
-import httpx2
+import httpx
 import pytest
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
 from config.database import ensure_selector_event_loop_on_windows
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 ensure_selector_event_loop_on_windows()
 
 
-@pytest.fixture(scope="session")
-def event_loop_policy():
-    if sys.platform == "win32":
-        return asyncio.WindowsSelectorEventLoopPolicy()
-    return asyncio.DefaultEventLoopPolicy()
-
-
 def _is_http_ready(url: str, timeout: float = 1.5) -> bool:
     try:
-        with httpx2.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=timeout) as client:
             resp = client.get(url)
             return resp.status_code == 200
     except Exception:

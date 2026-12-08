@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,9 +11,6 @@ from jsonschema.validators import validator_for
 from loguru import logger
 
 from gateway.retriever import RequestIdentity
-
-# 严禁模型在业务 args 中伪造或透传的网关保留上下文字段
-RESERVED_CONTEXT_FIELDS = frozenset({"tenant_id", "user_id", "operator_id", "trace_id"})
 
 
 @dataclass
@@ -26,15 +24,6 @@ class ValidationOutcome:
     error_payload: dict[str, Any] | None = None
 
 
-def build_out_of_band_meta(identity: RequestIdentity) -> dict[str, str]:
-    """构造独立于业务入参的 MCP _meta 带外上下文字典。"""
-    return {
-        "tenant_id": identity.tenant_id,
-        "user_id": identity.user_id,
-        "trace_id": identity.trace_id,
-    }
-
-
 def validate_and_prepare_call(
     *,
     tool_name: str,
@@ -43,94 +32,61 @@ def validate_and_prepare_call(
     raw_args: dict[str, Any] | None,
     expected_schema_version: str | None,
     identity: RequestIdentity,
+    stripped_fields: Collection[str],
 ) -> ValidationOutcome:
-    """校验 schema_version 与业务参数，剥离误填保留字段，构造纯净 args 与独立 meta。"""
-    meta_context = build_out_of_band_meta(identity)
+    """校验 schema_version 与业务参数，剥离保留字段并构造纯净 args 与带外 _meta。"""
+    meta = {"tenant_id": identity.tenant_id, "user_id": identity.user_id, "trace_id": identity.trace_id}
+    reserved = frozenset(stripped_fields)
 
-    # 1. 校验 schema_version 一致性（若调用方显式指定）
+    def _fail(payload: dict[str, Any], clean: dict[str, Any] | None = None, stripped: list[str] | None = None) -> ValidationOutcome:
+        return ValidationOutcome(False, clean or {}, meta, stripped or [], payload)
+
     if expected_schema_version and expected_schema_version != current_schema_version:
-        return ValidationOutcome(
-            valid=False,
-            clean_args={},
-            meta_context=meta_context,
-            stripped_reserved_fields=[],
-            error_payload={
-                "ok": False,
-                "error_type": "schema_version_mismatch",
-                "tool_name": tool_name,
-                "expected_schema_version": expected_schema_version,
-                "current_schema_version": current_schema_version,
-                "expected_schema": input_schema,
-                "hint": "工具 Schema 版本已更新，请依据 current_schema_version 与 expected_schema 重新构造参数。",
-            },
-        )
+        return _fail({
+            "ok": False,
+            "error_type": "schema_version_mismatch",
+            "tool_name": tool_name,
+            "expected_schema_version": expected_schema_version,
+            "current_schema_version": current_schema_version,
+            "expected_schema": input_schema,
+            "hint": "工具 Schema 版本已更新，请依据 current_schema_version 与 expected_schema 重新构造参数。",
+        })
 
-    if raw_args is None:
-        raw_args = {}
-    if not isinstance(raw_args, dict):
-        return ValidationOutcome(
-            valid=False,
-            clean_args={},
-            meta_context=meta_context,
-            stripped_reserved_fields=[],
-            error_payload={
-                "ok": False,
-                "error_type": "validation_error",
-                "tool_name": tool_name,
-                "schema_version": current_schema_version,
-                "errors": [{"path": "$", "message": "args 必须为 JSON 对象 (dict)", "validator": "type"}],
-                "expected_schema": input_schema,
-                "hint": "请以 JSON 对象格式传入 args。",
-            },
-        )
+    args = {} if raw_args is None else raw_args
+    if not isinstance(args, dict):
+        return _fail({
+            "ok": False,
+            "error_type": "validation_error",
+            "tool_name": tool_name,
+            "schema_version": current_schema_version,
+            "errors": [{"path": "$", "message": "args 必须为 JSON 对象 (dict)", "validator": "type"}],
+            "expected_schema": input_schema,
+            "hint": "请以 JSON 对象格式传入 args。",
+        })
 
-    # 2. 剥离模型可能误填的保留上下文字段，保持发往下游的业务 args 绝对纯净
-    stripped: list[str] = []
-    clean_args: dict[str, Any] = {}
-    for k, v in raw_args.items():
-        if k in RESERVED_CONTEXT_FIELDS:
-            stripped.append(k)
-        else:
-            clean_args[k] = v
+    stripped = [k for k in args if k in reserved]
+    clean_args = {k: v for k, v in args.items() if k not in reserved}
     if stripped:
-        logger.warning(
-            "call_tool({}) 检测到模型误填保留字段 {}，已自动剥离并改为带外 _meta 透传",
-            tool_name,
-            stripped,
-        )
+        logger.warning("call_tool({}) 检测到误填保留字段 {}，已剥离并改由带外 _meta 透传", tool_name, stripped)
 
-    # 3. JSON Schema 2020-12 校验
-    validator_cls = validator_for(input_schema, default=Draft202012Validator)
-    validator = validator_cls(input_schema)
+    validator = validator_for(input_schema, default=Draft202012Validator)(input_schema)
     raw_errors = sorted(validator.iter_errors(clean_args), key=lambda e: list(e.path))
     if raw_errors:
-        formatted_errors = [
+        return _fail(
             {
-                "path": ".".join(str(p) for p in err.path) or "$",
-                "message": err.message,
-                "validator": err.validator,
-            }
-            for err in raw_errors
-        ]
-        return ValidationOutcome(
-            valid=False,
-            clean_args=clean_args,
-            meta_context=meta_context,
-            stripped_reserved_fields=stripped,
-            error_payload={
                 "ok": False,
                 "error_type": "validation_error",
                 "tool_name": tool_name,
                 "schema_version": current_schema_version,
-                "errors": formatted_errors,
+                "errors": [
+                    {"path": ".".join(str(p) for p in err.path) or "$", "message": err.message, "validator": err.validator}
+                    for err in raw_errors
+                ],
                 "expected_schema": input_schema,
                 "hint": "参数校验未通过，请根据 errors 与 expected_schema 修正 args 后重新调用 call_tool。",
             },
+            clean_args,
+            stripped,
         )
 
-    return ValidationOutcome(
-        valid=True,
-        clean_args=clean_args,
-        meta_context=meta_context,
-        stripped_reserved_fields=stripped,
-    )
+    return ValidationOutcome(True, clean_args, meta, stripped)

@@ -1,383 +1,171 @@
-"""直连无状态 MCP 网关 (127.0.0.1:8000/mcp) 验证三工具、RBAC、Schema 精简、插拔隔离与 call_log。"""
-
-from __future__ import annotations
-
+"""需要真实 PG/Redis/Embedding 的网关集成测试。"""
 import uuid
 
-import httpx2
+import httpx
 import psycopg
+from psycopg.rows import dict_row
 import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.exceptions import ToolError
 
+from agent.graph import create_gateway_adapter
 from config.settings import get_settings
 
-
-def _httpx_factory(**kwargs) -> httpx2.AsyncClient:
-    kwargs.setdefault("timeout", httpx2.Timeout(30.0, read=60.0))
-    return httpx2.AsyncClient(**kwargs)
+pytestmark = pytest.mark.integration
 
 
-def _make_gateway_client(
-    gateway_url: str,
-    *,
-    tenant_id: str,
-    user_id: str,
-    roles: str,
-    trace_id: str,
-) -> Client:
-    transport = StreamableHttpTransport(
-        url=gateway_url,
-        headers={
-            "X-Tenant-Id": tenant_id,
-            "X-User-Id": user_id,
-            "X-User-Roles": roles,
-            "X-Trace-Id": trace_id,
-        },
-        httpx_client_factory=_httpx_factory,
-    )
-    return Client(transport, timeout=30.0)
+def _make_gateway_client(url, *, roles="common", tenant_id="t_demo", trace_id=None):
+    return Client(StreamableHttpTransport(url=url, headers={
+        "X-Tenant-Id": tenant_id, "X-User-Id": "u_test", "X-User-Roles": roles,
+        "X-Trace-Id": trace_id or f"tr_test_{uuid.uuid4().hex[:8]}",
+    }), timeout=30.0)
+
+
+def _names(payload):
+    return {item["tool_name"] for items in payload["grouped_tools"].values() for item in items}
 
 
 @pytest.mark.asyncio
-async def test_gateway_http_endpoints_and_fixed_three_tools(gateway_server: str) -> None:
-    async with httpx2.AsyncClient(timeout=10.0) as http_client:
-        health = await http_client.get("http://127.0.0.1:8000/health")
+async def test_gateway_http_endpoints_and_fixed_three_tools(gateway_server):
+    async with httpx.AsyncClient(timeout=10) as client:
+        health = await client.get("http://127.0.0.1:8000/health")
         assert health.status_code == 200
-        hdata = health.json()
-        assert hdata["status"] == "ok"
-        assert hdata["dependencies"]["postgres"] is True
-        assert hdata["dependencies"]["redis"] is True
-
-        servers = await http_client.get("http://127.0.0.1:8000/v1/servers")
-        assert servers.status_code == 200
-        sdata = servers.json()
-        assert sdata["count"] >= 1
-        mock_srv = next(s for s in sdata["servers"] if s["server_name"] == "mock_fleet")
-        assert mock_srv["is_enabled"] is True
-        assert mock_srv["total_tools"] == 100
-
-    trace_id = f"tr_gw_list_{uuid.uuid4().hex[:8]}"
-    async with _make_gateway_client(
-        gateway_server,
-        tenant_id="t_demo",
-        user_id="u_001",
-        roles="common",
-        trace_id=trace_id,
-    ) as client:
-        tools = await client.list_tools()
-
-    assert {t.name for t in tools} == {"search_tools", "describe_tool", "call_tool"}
-
-
-@pytest.mark.asyncio
-async def test_gateway_search_describe_call_and_trace_continuity(gateway_server: str) -> None:
-    trace_id = f"tr_gw_flow_{uuid.uuid4().hex[:8]}"
-    async with _make_gateway_client(
-        gateway_server,
-        tenant_id="t_demo",
-        user_id="u_001",
-        roles="common",
-        trace_id=trace_id,
-    ) as client:
-        # 1. search_tools 召回物流追踪工具并校验 Schema 精简（描述 >80 字被截断）
-        search_res = await client.call_tool(
-            "search_tools",
-            {
-                "task": "查询订单干线物流实时轨迹和预计送达时间",
-                "entity": "订单物流",
-                "action": "read",
-                "top_k": 5,
-            },
-            raise_on_error=True,
-        )
-        sdata = search_res.structured_content
-        assert sdata["trace_id"] == trace_id
-        assert sdata["empty_recall"] is False
-        all_items = [
-            item
-            for group in sdata["grouped_tools"].values()
-            for item in group
-        ]
-        matched_names = [i["tool_name"] for i in all_items]
-        assert "order_fulfillment_track" in matched_names
-
-        track_item = next(i for i in all_items if i["tool_name"] == "order_fulfillment_track")
-        order_no_desc = track_item["simplified_schema"]["properties"]["order_no"]["description"]
-        assert len(order_no_desc) <= 81 and order_no_desc.endswith("…")
-        assert "enum" in track_item["simplified_schema"]["properties"]["segment_type"]
-
-        # 2. describe_tool 按需展开超大枚举 (>10 项)
-        desc_res = await client.call_tool(
-            "describe_tool",
-            {
-                "tool_name": "inventory_warehouse_capacity_get",
-                "sections": ["enums", "examples"],
-            },
-            raise_on_error=True,
-        )
-        ddata = desc_res.structured_content
-        assert ddata["ok"] is True
-        assert len(ddata["sections"]["enums"]["warehouse_code"]) == 12
-
-        # 3. call_tool 真实路由转发 + 保留字段净化 + 带外 _meta 透传
-        call_res = await client.call_tool(
-            "call_tool",
-            {
-                "tool_name": "inventory_stock_lock",
-                "args": {
-                    "sku_code": "SKU-1001",
-                    "warehouse_code": "WH-SH-01",
-                    "quantity": 2,
-                    "order_no": "ORD_9981",
-                    "tenant_id": "SPOOFED_TENANT",  # 必须被网关剥离
-                },
-                "schema_version": "1.0.0",
-            },
-            raise_on_error=True,
-        )
-        cdata = call_res.structured_content
-        assert cdata["ok"] is True
-        assert cdata["data"]["status"] == "LOCKED"
-        audit = cdata["data"]["_runtime_audit"]
-        assert audit["meta_context"] == {
-            "tenant_id": "t_demo",
-            "user_id": "u_001",
-            "trace_id": trace_id,
+        assert health.json()["dependencies"] == {"postgres": True, "redis": True}
+        servers = await client.get("http://127.0.0.1:8000/v1/servers")
+        mock = next(s for s in servers.json()["servers"] if s["server_name"] == "mock_fleet")
+        # 旧数据保留下线记录，运行中的验证语料必须恰好 100 个。
+        assert mock["enabled_tools"] == 100
+    async with _make_gateway_client(gateway_server) as client:
+        raw_tools = await client.list_tools()
+        assert {t.name for t in raw_tools} == {"search_tools", "describe_tool", "call_tool"}
+        by_name = {t.name: t for t in raw_tools}
+        # 验证 Literal 枚举已透传至 MCP Tool Schema，而非自由字符串
+        assert set(by_name["search_tools"].input_schema["properties"]["action"]["enum"]) == {
+            "read", "write", "delete", "any",
         }
-        assert "tenant_id" not in audit["received_arg_keys"]
-
-    # 4. 校验 PostgreSQL call_log 同 trace_id 串起 search / describe / call
-    settings = get_settings()
-    async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                "SELECT stage, tool_name, status FROM call_log WHERE trace_id = %s ORDER BY id ASC;",
-                (trace_id,),
-            )
-            rows = await cur.fetchall()
-    stages = [r[0] for r in rows]
-    assert stages == ["search", "describe", "call"]
-    assert all(r[2] == "ok" for r in rows)
-
-
-@pytest.mark.asyncio
-async def test_gateway_rbac_validation_empty_recall_and_pluggable_toggle(gateway_server: str) -> None:
-    trace_common = f"tr_gw_rbac_c_{uuid.uuid4().hex[:8]}"
-    async with _make_gateway_client(
-        gateway_server,
-        tenant_id="t_demo",
-        user_id="u_common",
-        roles="common",
-        trace_id=trace_common,
-    ) as client:
-        # 1. common 角色检索资金扣款工具：检索期不可见且低于阈值过滤
-        res_search = await client.call_tool(
-            "search_tools",
-            {
-                "task": "从企业资金账户扣减可用余额",
-                "entity": "资金账户",
-                "action": "write",
-                "top_k": 10,
-            },
-            raise_on_error=True,
+        sections_schema = by_name["describe_tool"].input_schema["properties"]["sections"]
+        array_branch = next(
+            branch for branch in sections_schema.get("anyOf", [sections_schema]) if branch.get("type") == "array"
         )
-        s_common = res_search.structured_content
-        common_names = {
-            item["tool_name"]
-            for group in s_common["grouped_tools"].values()
-            for item in group
-        }
-        assert "finance_account_balance_deduct" not in common_names
-
-        # 1b. 域外需求被 min_score 阈值拦截，返回 empty_recall=True（不硬凑无关工具）
-        res_oos = await client.call_tool(
-            "search_tools",
-            {
-                "task": "预订明天去上海的机票",
-                "entity": "机票",
-                "action": "write",
-                "top_k": 5,
-            },
-            raise_on_error=True,
-        )
-        assert res_oos.structured_content["empty_recall"] is True
-
-        # 1c. action 不再做 SQL 硬过滤：传 action=delete 搜“取消订单”也能召回 order_cancel_execute
-        res_cancel = await client.call_tool(
-            "search_tools",
-            {
-                "task": "取消订单",
-                "entity": "订单",
-                "action": "delete",
-                "top_k": 5,
-            },
-            raise_on_error=True,
-        )
-        cancel_names = {
-            item["tool_name"]
-            for group in res_cancel.structured_content["grouped_tools"].values()
-            for item in group
-        }
-        assert "order_cancel_execute" in cancel_names
-
-        # 2. common 角色绕过检索强行调用 -> forbidden
-        res_forbid = await client.call_tool(
-            "call_tool",
-            {
-                "tool_name": "finance_account_balance_deduct",
-                "args": {
-                    "account_id": "ACC_001",
-                    "amount": 100.0,
-                    "currency": "CNY",
-                    "biz_order_no": "BIZ_1",
-                    "remark": "test",
-                },
-            },
-            raise_on_error=True,
-        )
-        assert res_forbid.structured_content["ok"] is False
-        assert res_forbid.structured_content["error_type"] == "forbidden"
-
-        # 3. 缺失必填参数 -> 结构化 validation_error 自愈提示
-        res_invalid = await client.call_tool(
-            "call_tool",
-            {
-                "tool_name": "inventory_stock_lock",
-                "args": {"sku_code": "SKU-1001"},
-            },
-            raise_on_error=True,
-        )
-        inv = res_invalid.structured_content
-        assert inv["ok"] is False
-        assert inv["error_type"] == "validation_error"
-        assert len(inv["errors"]) >= 1
-        assert "expected_schema" in inv
-
-        # 4. 空召回返回可见业务域目录
-        res_empty = await client.call_tool(
-            "search_tools",
-            {
-                "task": "测试空召回",
-                "entity": "不存在对象",
-                "category": "non_existent_domain",
-            },
-            raise_on_error=True,
-        )
-        empty_data = res_empty.structured_content
-        assert empty_data["empty_recall"] is True
-        assert len(empty_data["available_domains"]) >= 1
-
-    # 5. finance 角色可见并可调用 finance_account_balance_deduct
-    trace_fin = f"tr_gw_rbac_f_{uuid.uuid4().hex[:8]}"
-    async with _make_gateway_client(
-        gateway_server,
-        tenant_id="t_demo",
-        user_id="u_fin",
-        roles="finance",
-        trace_id=trace_fin,
-    ) as client:
-        res_fin_search = await client.call_tool(
-            "search_tools",
-            {
-                "task": "从企业资金账户直接扣减可用余额",
-                "entity": "资金账户",
-                "action": "write",
-                "category": "finance",
-                "top_k": 5,
-            },
-            raise_on_error=True,
-        )
-        fin_names = {
-            item["tool_name"]
-            for group in res_fin_search.structured_content["grouped_tools"].values()
-            for item in group
-        }
-        assert "finance_account_balance_deduct" in fin_names
-
-        res_fin_call = await client.call_tool(
-            "call_tool",
-            {
-                "tool_name": "finance_account_balance_deduct",
-                "args": {
-                    "account_id": "ACC_CORP_001",
-                    "amount": 88.5,
-                    "currency": "CNY",
-                    "biz_order_no": "SETTLE_999",
-                    "remark": "测试扣款",
-                },
-            },
-            raise_on_error=True,
-        )
-        assert res_fin_call.structured_content["ok"] is True
-        assert res_fin_call.structured_content["data"]["status"] == "DEDUCTED"
-
-    # 6. 插拔隔离：动态关闭单个工具开关，无需重启网关立即隐藏并拦截
-    settings = get_settings()
-    async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                "UPDATE tool_registry SET is_enabled = FALSE WHERE tool_name = 'inventory_stock_lock';"
-            )
-            await conn.commit()
-
-    try:
-        trace_toggle = f"tr_gw_toggle_{uuid.uuid4().hex[:8]}"
-        async with _make_gateway_client(
-            gateway_server,
-            tenant_id="t_demo",
-            user_id="u_001",
-            roles="common",
-            trace_id=trace_toggle,
-        ) as client:
-            res_disabled = await client.call_tool(
-                "call_tool",
-                {
-                    "tool_name": "inventory_stock_lock",
-                    "args": {
-                        "sku_code": "SKU-1001",
-                        "warehouse_code": "WH-SH-01",
-                        "quantity": 1,
-                        "order_no": "ORD_9981",
-                    },
-                },
+        assert set(array_branch["items"]["enum"]) == {"schema", "enums", "examples", "constraints"}
+        # 传非法 section 必须报错，不能静默忽略
+        with pytest.raises(ToolError):
+            await client.call_tool(
+                "describe_tool",
+                {"tool_name": "calendar_calendars_list", "sections": ["invalid_section"]},
                 raise_on_error=True,
             )
-            assert res_disabled.structured_content["ok"] is False
-            assert res_disabled.structured_content["error_type"] == "disabled"
+
+    # 验证官方 langchain.mcp.MCPAdapter 动态拉取工具与网关定义单一数据源一致
+    async with create_gateway_adapter(
+        tenant_id="t_demo",
+        user_id="u_test",
+        roles=["common"],
+        trace_id=f"tr_adapter_{uuid.uuid4().hex[:8]}",
+        gateway_url=gateway_server,
+    ) as adapter:
+        lc_tools = await adapter.list_tools()
+        assert {t.name for t in lc_tools} == {"search_tools", "describe_tool", "call_tool"}
+        for lc_tool in lc_tools:
+            assert lc_tool.description == by_name[lc_tool.name].description
+
+
+@pytest.mark.asyncio
+async def test_gateway_search_describe_call_and_trace_continuity(gateway_server):
+    trace = f"tr_flow_{uuid.uuid4().hex[:8]}"
+    async with _make_gateway_client(gateway_server, trace_id=trace) as client:
+        search = (await client.call_tool("search_tools", {
+            "task": "读取指定网页 URL 的正文和标题", "entity": "网页", "action": "read", "top_k": 5,
+        }, raise_on_error=True)).data
+        assert search["trace_id"] == trace
+        item = next(item for group in search["grouped_tools"].values() for item in group if item["tool_name"] == "web_page_fetch")
+        assert item["simplified_schema"]["properties"]["url"]["description"].endswith("…")
+        assert item["simplified_schema"]["properties"]["format"]["enum"] == ["text", "markdown"]
+
+        details = (await client.call_tool("describe_tool", {
+            "tool_name": "calendar_calendars_list", "sections": ["enums", "examples"],
+        }, raise_on_error=True)).data
+        assert len(details["sections"]["enums"]["calendar_name"]) == 12
+
+        call = (await client.call_tool("call_tool", {
+            "tool_name": "files_write_text", "args": {
+                "path": "/workspace/notes.md", "content": "会议笔记", "tenant_id": "SPOOFED",
+            }, "schema_version": "2.0.0",
+        }, raise_on_error=True)).data
+        assert call["ok"] is True
+        assert call["data"]["status"] == "WRITTEN"
+        assert call["data"]["mock"] is True
+        audit = call["data"]["_runtime_audit"]
+        assert audit["meta_context"] == {"tenant_id": "t_demo", "user_id": "u_test", "trace_id": trace}
+        assert "tenant_id" not in audit["received_arg_keys"]
+
+    async with await psycopg.AsyncConnection.connect(get_settings().database_url, row_factory=dict_row) as conn:
+        rows = await (await conn.execute("SELECT stage, status FROM call_log WHERE trace_id = %s ORDER BY id", (trace,))).fetchall()
+    assert [r["stage"] for r in rows] == ["search", "describe", "call"]
+    assert all(r["status"] == "ok" for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_rbac_tenant_validation_and_empty_recall(gateway_server):
+    async with _make_gateway_client(gateway_server) as client:
+        search = (await client.call_tool("search_tools", {
+            "task": "重启 staging 环境的 search-api", "entity": "服务", "action": "write",
+        })).data
+        assert "ops_service_restart" not in _names(search)
+        denied = (await client.call_tool("call_tool", {
+            "tool_name": "ops_service_restart", "args": {"service": "search-api", "environment": "staging"},
+        })).data
+        assert denied["error_type"] == "forbidden"
+        invalid = (await client.call_tool("call_tool", {
+            "tool_name": "files_write_text", "args": {"path": "/workspace/a.txt"},
+        })).data
+        assert invalid["error_type"] == "validation_error"
+        assert invalid["expected_schema"]
+        empty = (await client.call_tool("search_tools", {
+            "task": "不支持的能力", "entity": "未知资源", "category": "non_existent_domain",
+        })).data
+        assert empty["empty_recall"] is True
+        assert len(empty["available_domains"]) >= 1
+        # action 是召回线索；取消日程可以用 delete 表述，工具实际动作为 write。
+        cancel = (await client.call_tool("search_tools", {
+            "task": "取消指定日历事件", "entity": "日历事件", "action": "delete",
+        })).data
+        assert "calendar_event_cancel" in _names(cancel)
+
+    async with _make_gateway_client(gateway_server, roles="ops") as client:
+        success = (await client.call_tool("call_tool", {
+            "tool_name": "ops_service_restart", "args": {"service": "search-api", "environment": "staging"},
+        })).data
+        assert success["ok"] is True
+        assert success["data"]["status"] == "RESTARTED"
+    async with _make_gateway_client(gateway_server, tenant_id="t_other") as client:
+        hidden = (await client.call_tool("call_tool", {
+            "tool_name": "knowledge_private_search", "args": {"query": "项目方案"},
+        })).data
+        assert hidden["error_type"] == "forbidden"
+
+
+@pytest.mark.asyncio
+async def test_tool_toggle_and_downstream_error_are_visible(gateway_server):
+    settings = get_settings()
+    async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
+        await conn.execute("UPDATE tool_registry SET is_enabled = FALSE WHERE tool_name = 'files_write_text'")
+        await conn.commit()
+    try:
+        async with _make_gateway_client(gateway_server) as client:
+            result = (await client.call_tool("call_tool", {
+                "tool_name": "files_write_text", "args": {"path": "/workspace/a.md", "content": "test"},
+            })).data
+            assert result["error_type"] == "disabled"
     finally:
         async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "UPDATE tool_registry SET is_enabled = TRUE WHERE tool_name = 'inventory_stock_lock';"
-                )
-                await conn.commit()
+            await conn.execute("UPDATE tool_registry SET is_enabled = TRUE WHERE tool_name = 'files_write_text'")
+            await conn.commit()
 
-
-def test_simplify_schema_keeps_pagination_and_sync_inference() -> None:
-    """校验分页参数不再被误剥离，以及第三方动词开头工具名不会误判为业务域。"""
-    from config.server_registry import GatewayPolicyConfig
-    from gateway.retriever import simplify_schema
-    from scripts.sync_mcp_server import _infer_domain_and_action
-
-    policy = GatewayPolicyConfig()
-    schema = {
-        "type": "object",
-        "properties": {
-            "tenant_id": {"type": "string"},
-            "trace_id": {"type": "string"},
-            "page": {"type": "integer", "description": "页码"},
-            "page_size": {"type": "integer", "description": "每页条数"},
-        },
-        "required": ["tenant_id", "page"],
-    }
-    simplified = simplify_schema(schema, policy)
-    assert "tenant_id" not in simplified["properties"]
-    assert "trace_id" not in simplified["properties"]
-    assert "page" in simplified["properties"]
-    assert "page_size" in simplified["properties"]
-    assert simplified["required"] == ["page"]
-
-    assert _infer_domain_and_action("get_customer_orders", "crm_srv") == ("crm_srv", "read")
-    assert _infer_domain_and_action("order_cancel_execute", "mock_fleet") == ("order", "write")
-    assert _infer_domain_and_action("delete_draft_voucher", "fin_srv") == ("fin_srv", "delete")
+    async with _make_gateway_client(gateway_server, roles="ops") as client:
+        # 独立 Mock 下游的显式异常必须沿 MCP 调用链抛出。
+        with pytest.raises(ToolError, match="MOCK_DOWNSTREAM_UNAVAILABLE"):
+            await client.call_tool("call_tool", {
+                "tool_name": "ops_deployment_status", "args": {"deployment_id": "deploy-unavailable"},
+            }, raise_on_error=True)

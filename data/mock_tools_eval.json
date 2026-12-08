@@ -1,0 +1,3057 @@
+{
+  "dataset_version": "2.0.0",
+  "cases": [
+    {
+      "id": "web_search:1",
+      "kind": "positive",
+      "query": "上网查找 MCP 工具发现资料",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "knowledge_search"
+      ]
+    },
+    {
+      "id": "web_search:2",
+      "kind": "positive",
+      "query": "Search public websites about MCP discovery",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "knowledge_search"
+      ]
+    },
+    {
+      "id": "web_news_search:1",
+      "kind": "positive",
+      "query": "找最近一周人工智能相关新闻",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_news_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_news_search:2",
+      "kind": "positive",
+      "query": "Find recent AI news articles",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_news_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_page_fetch:1",
+      "kind": "positive",
+      "query": "读取这个链接的网页正文",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_page_fetch"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "web_page_screenshot"
+      ]
+    },
+    {
+      "id": "web_page_fetch:2",
+      "kind": "positive",
+      "query": "Fetch the text of a known web page",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_page_fetch"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "web_page_screenshot"
+      ]
+    },
+    {
+      "id": "web_page_screenshot:1",
+      "kind": "positive",
+      "query": "给这个网页截一张完整图片",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_page_screenshot"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "web_page_fetch"
+      ]
+    },
+    {
+      "id": "web_page_screenshot:2",
+      "kind": "positive",
+      "query": "Capture a full page screenshot",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_page_screenshot"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "web_page_fetch"
+      ]
+    },
+    {
+      "id": "web_links_extract:1",
+      "kind": "positive",
+      "query": "列出页面中的超链接",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_links_extract"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_links_extract:2",
+      "kind": "positive",
+      "query": "Extract hyperlinks from this page",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_links_extract"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_site_crawl:1",
+      "kind": "positive",
+      "query": "采集这个文档站的三个页面",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_site_crawl"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_site_crawl:2",
+      "kind": "positive",
+      "query": "Crawl a small documentation website",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_site_crawl"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_page_click:1",
+      "kind": "positive",
+      "query": "点击网页的下一页按钮",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_page_click"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_page_click:2",
+      "kind": "positive",
+      "query": "Click a button on a browser page",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_page_click"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_page_form_fill:1",
+      "kind": "positive",
+      "query": "在网页表单中填写姓名",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_page_form_fill"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_page_form_fill:2",
+      "kind": "positive",
+      "query": "Fill form fields without submitting",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_page_form_fill"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_rss_read:1",
+      "kind": "positive",
+      "query": "读取这个 RSS 的最新条目",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_rss_read"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_rss_read:2",
+      "kind": "positive",
+      "query": "Read entries from an RSS feed",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_rss_read"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_file_download:1",
+      "kind": "positive",
+      "query": "下载这个公开 PDF 链接",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_file_download"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "files_cloud_download"
+      ]
+    },
+    {
+      "id": "web_file_download:2",
+      "kind": "positive",
+      "query": "Download a file from a public URL",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_file_download"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "files_cloud_download"
+      ]
+    },
+    {
+      "id": "web_url_metadata:1",
+      "kind": "positive",
+      "query": "获取链接预览卡片的信息",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_url_metadata"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_url_metadata:2",
+      "kind": "positive",
+      "query": "Get URL title and metadata",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_url_metadata"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_search_images:1",
+      "kind": "positive",
+      "query": "搜索一张山间湖泊图片",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_search_images"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "web_search_images:2",
+      "kind": "positive",
+      "query": "Find existing images of a mountain lake",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_search_images"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_list:1",
+      "kind": "positive",
+      "query": "查看 docs 目录有哪些文件",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_list:2",
+      "kind": "positive",
+      "query": "List files in a local directory",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_search:1",
+      "kind": "positive",
+      "query": "在本地目录找架构设计文件",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "code_search"
+      ]
+    },
+    {
+      "id": "files_search:2",
+      "kind": "positive",
+      "query": "Search local files for architecture notes",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "code_search"
+      ]
+    },
+    {
+      "id": "files_read_text:1",
+      "kind": "positive",
+      "query": "打开本地 guide.md 查看内容",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_read_text"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "knowledge_document_get"
+      ]
+    },
+    {
+      "id": "files_read_text:2",
+      "kind": "positive",
+      "query": "Read a local text file by path",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_read_text"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "knowledge_document_get"
+      ]
+    },
+    {
+      "id": "files_write_text:1",
+      "kind": "positive",
+      "query": "把会议笔记保存到本地文件",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_write_text"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_write_text:2",
+      "kind": "positive",
+      "query": "Write text to a local file",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_write_text"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_move:1",
+      "kind": "positive",
+      "query": "把 a.md 移到 docs 目录",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_move"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_move:2",
+      "kind": "positive",
+      "query": "Move or rename a local file",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_move"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_delete:1",
+      "kind": "positive",
+      "query": "删除这个过期本地文件",
+      "tenant_id": "t_demo",
+      "roles": [
+        "editor"
+      ],
+      "expected_tools": [
+        "files_delete"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_delete:2",
+      "kind": "positive",
+      "query": "Delete a local file",
+      "tenant_id": "t_demo",
+      "roles": [
+        "editor"
+      ],
+      "expected_tools": [
+        "files_delete"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_metadata_get:1",
+      "kind": "positive",
+      "query": "看看这个文件的大小和修改时间",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_metadata_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_metadata_get:2",
+      "kind": "positive",
+      "query": "Inspect file metadata",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_metadata_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_cloud_search:1",
+      "kind": "positive",
+      "query": "在云盘里找研究笔记",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_cloud_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_cloud_search:2",
+      "kind": "positive",
+      "query": "Search cloud drive files",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_cloud_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_cloud_download:1",
+      "kind": "positive",
+      "query": "下载云盘里 drive-doc-01 文件",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_cloud_download"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "web_file_download"
+      ]
+    },
+    {
+      "id": "files_cloud_download:2",
+      "kind": "positive",
+      "query": "Download a cloud file by its ID",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_cloud_download"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "web_file_download"
+      ]
+    },
+    {
+      "id": "files_cloud_upload:1",
+      "kind": "positive",
+      "query": "把笔记上传到云盘文件夹",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_cloud_upload"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_cloud_upload:2",
+      "kind": "positive",
+      "query": "Upload a resource to a cloud folder",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_cloud_upload"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_share_link_create:1",
+      "kind": "positive",
+      "query": "创建七天有效的云盘只读分享链接",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_share_link_create"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_share_link_create:2",
+      "kind": "positive",
+      "query": "Create an expiring cloud file share link",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_share_link_create"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_batch_move:1",
+      "kind": "positive",
+      "query": "把一批文件按路径列表移动",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_batch_move"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "files_batch_move:2",
+      "kind": "positive",
+      "query": "Batch move files with path mappings",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_batch_move"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_repository_search:1",
+      "kind": "positive",
+      "query": "找一个 MCP 网关代码仓库",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_repository_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_repository_search:2",
+      "kind": "positive",
+      "query": "Find repositories implementing an MCP gateway",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_repository_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_search:1",
+      "kind": "positive",
+      "query": "在仓库里定位 search_tools 函数",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "files_search"
+      ]
+    },
+    {
+      "id": "code_search:2",
+      "kind": "positive",
+      "query": "Search a repository for a function definition",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "files_search"
+      ]
+    },
+    {
+      "id": "code_file_get:1",
+      "kind": "positive",
+      "query": "读取 main 分支的 README",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_file_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_file_get:2",
+      "kind": "positive",
+      "query": "Read a repository file at a revision",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_file_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_issue_search:1",
+      "kind": "positive",
+      "query": "查仓库里关于超时的 issue",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_issue_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "collaboration_task_search"
+      ]
+    },
+    {
+      "id": "code_issue_search:2",
+      "kind": "positive",
+      "query": "Search repository issues about timeouts",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_issue_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "collaboration_task_search"
+      ]
+    },
+    {
+      "id": "code_issue_create:1",
+      "kind": "positive",
+      "query": "给仓库提交一个缺陷 issue",
+      "tenant_id": "t_demo",
+      "roles": [
+        "developer"
+      ],
+      "expected_tools": [
+        "code_issue_create"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_issue_create:2",
+      "kind": "positive",
+      "query": "Create a repository issue",
+      "tenant_id": "t_demo",
+      "roles": [
+        "developer"
+      ],
+      "expected_tools": [
+        "code_issue_create"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_pull_request_list:1",
+      "kind": "positive",
+      "query": "列出仓库尚未合并的 PR",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_pull_request_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "code_commit_list"
+      ]
+    },
+    {
+      "id": "code_pull_request_list:2",
+      "kind": "positive",
+      "query": "List open pull requests",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_pull_request_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "code_commit_list"
+      ]
+    },
+    {
+      "id": "code_pull_request_diff:1",
+      "kind": "positive",
+      "query": "查看第七号 PR 修改了什么代码",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_pull_request_diff"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_pull_request_diff:2",
+      "kind": "positive",
+      "query": "Get the diff of a pull request",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_pull_request_diff"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_commit_list:1",
+      "kind": "positive",
+      "query": "看看 main 分支最近的提交",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_commit_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "code_pull_request_list"
+      ]
+    },
+    {
+      "id": "code_commit_list:2",
+      "kind": "positive",
+      "query": "List commit history on main",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_commit_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "code_pull_request_list"
+      ]
+    },
+    {
+      "id": "code_branch_create:1",
+      "kind": "positive",
+      "query": "从 main 创建开发分支",
+      "tenant_id": "t_demo",
+      "roles": [
+        "developer"
+      ],
+      "expected_tools": [
+        "code_branch_create"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_branch_create:2",
+      "kind": "positive",
+      "query": "Create a repository branch",
+      "tenant_id": "t_demo",
+      "roles": [
+        "developer"
+      ],
+      "expected_tools": [
+        "code_branch_create"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_branch_delete:1",
+      "kind": "positive",
+      "query": "清理仓库旧开发分支",
+      "tenant_id": "t_demo",
+      "roles": [
+        "developer"
+      ],
+      "expected_tools": [
+        "code_branch_delete"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_branch_delete:2",
+      "kind": "positive",
+      "query": "Delete an obsolete repository branch",
+      "tenant_id": "t_demo",
+      "roles": [
+        "developer"
+      ],
+      "expected_tools": [
+        "code_branch_delete"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_workflow_runs:1",
+      "kind": "positive",
+      "query": "查测试工作流最近的构建记录",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_workflow_runs"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_workflow_runs:2",
+      "kind": "positive",
+      "query": "List CI workflow runs",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_workflow_runs"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_workflow_dispatch:1",
+      "kind": "positive",
+      "query": "手动运行 main 分支的 CI 测试",
+      "tenant_id": "t_demo",
+      "roles": [
+        "developer"
+      ],
+      "expected_tools": [
+        "code_workflow_dispatch"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "code_workflow_dispatch:2",
+      "kind": "positive",
+      "query": "Dispatch a CI workflow",
+      "tenant_id": "t_demo",
+      "roles": [
+        "developer"
+      ],
+      "expected_tools": [
+        "code_workflow_dispatch"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "database_connections_list:1",
+      "kind": "positive",
+      "query": "有哪些数据库连接可供查询",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_connections_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "database_connections_list:2",
+      "kind": "positive",
+      "query": "List available database connections",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_connections_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "database_tables_list:1",
+      "kind": "positive",
+      "query": "列出 analytics 库有哪些表",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_tables_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "database_tables_list:2",
+      "kind": "positive",
+      "query": "List tables in a database",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_tables_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "database_table_schema:1",
+      "kind": "positive",
+      "query": "events 表有哪些字段和类型",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_table_schema"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "database_table_preview"
+      ]
+    },
+    {
+      "id": "database_table_schema:2",
+      "kind": "positive",
+      "query": "Inspect a table schema",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_table_schema"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "database_table_preview"
+      ]
+    },
+    {
+      "id": "database_table_preview:1",
+      "kind": "positive",
+      "query": "预览 events 表前五行数据",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_table_preview"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "database_table_schema"
+      ]
+    },
+    {
+      "id": "database_table_preview:2",
+      "kind": "positive",
+      "query": "Preview sample rows from a table",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_table_preview"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "database_table_schema"
+      ]
+    },
+    {
+      "id": "database_query_readonly:1",
+      "kind": "positive",
+      "query": "用 SQL 统计 events 总行数",
+      "tenant_id": "t_demo",
+      "roles": [
+        "analyst"
+      ],
+      "expected_tools": [
+        "database_query_readonly"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "database_query_explain"
+      ]
+    },
+    {
+      "id": "database_query_readonly:2",
+      "kind": "positive",
+      "query": "Run a read only SQL query",
+      "tenant_id": "t_demo",
+      "roles": [
+        "analyst"
+      ],
+      "expected_tools": [
+        "database_query_readonly"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "database_query_explain"
+      ]
+    },
+    {
+      "id": "database_query_explain:1",
+      "kind": "positive",
+      "query": "分析这条 SQL 的执行计划",
+      "tenant_id": "t_demo",
+      "roles": [
+        "analyst"
+      ],
+      "expected_tools": [
+        "database_query_explain"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "database_query_readonly"
+      ]
+    },
+    {
+      "id": "database_query_explain:2",
+      "kind": "positive",
+      "query": "Explain the execution plan of a query",
+      "tenant_id": "t_demo",
+      "roles": [
+        "analyst"
+      ],
+      "expected_tools": [
+        "database_query_explain"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "database_query_readonly"
+      ]
+    },
+    {
+      "id": "database_table_export:1",
+      "kind": "positive",
+      "query": "导出 events 表供后续分析",
+      "tenant_id": "t_demo",
+      "roles": [
+        "analyst"
+      ],
+      "expected_tools": [
+        "database_table_export"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "database_table_export:2",
+      "kind": "positive",
+      "query": "Export a database table",
+      "tenant_id": "t_demo",
+      "roles": [
+        "analyst"
+      ],
+      "expected_tools": [
+        "database_table_export"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "database_metric_aggregate:1",
+      "kind": "positive",
+      "query": "统计这周活跃用户指标",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_metric_aggregate"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "database_metric_aggregate:2",
+      "kind": "positive",
+      "query": "Aggregate a predefined analytics metric",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_metric_aggregate"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "database_saved_query_list:1",
+      "kind": "positive",
+      "query": "看看有哪些保存好的分析查询",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_saved_query_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "database_saved_query_list:2",
+      "kind": "positive",
+      "query": "List saved analytical queries",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_saved_query_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "database_dashboard_get:1",
+      "kind": "positive",
+      "query": "打开工具使用分析看板",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_dashboard_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "database_dashboard_get:2",
+      "kind": "positive",
+      "query": "Get an analytics dashboard",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_dashboard_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_search:1",
+      "kind": "positive",
+      "query": "在知识库里找工具发现设计说明",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "web_search",
+        "knowledge_paper_search"
+      ]
+    },
+    {
+      "id": "knowledge_search:2",
+      "kind": "positive",
+      "query": "Search the indexed knowledge base for tool discovery",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "web_search",
+        "knowledge_paper_search"
+      ]
+    },
+    {
+      "id": "knowledge_document_get:1",
+      "kind": "positive",
+      "query": "展开 kb-doc-01 的全文",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_document_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "files_read_text"
+      ]
+    },
+    {
+      "id": "knowledge_document_get:2",
+      "kind": "positive",
+      "query": "Read a knowledge document by its ID",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_document_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "files_read_text"
+      ]
+    },
+    {
+      "id": "knowledge_collections_list:1",
+      "kind": "positive",
+      "query": "知识库有哪些集合",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_collections_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_collections_list:2",
+      "kind": "positive",
+      "query": "List indexed knowledge collections",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_collections_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_document_ingest:1",
+      "kind": "positive",
+      "query": "把这份 PDF 加入工程知识库",
+      "tenant_id": "t_demo",
+      "roles": [
+        "editor"
+      ],
+      "expected_tools": [
+        "knowledge_document_ingest"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_document_ingest:2",
+      "kind": "positive",
+      "query": "Ingest a document into a knowledge collection",
+      "tenant_id": "t_demo",
+      "roles": [
+        "editor"
+      ],
+      "expected_tools": [
+        "knowledge_document_ingest"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_document_delete:1",
+      "kind": "positive",
+      "query": "从知识库移除过期文档",
+      "tenant_id": "t_demo",
+      "roles": [
+        "editor"
+      ],
+      "expected_tools": [
+        "knowledge_document_delete"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_document_delete:2",
+      "kind": "positive",
+      "query": "Delete a document from the search index",
+      "tenant_id": "t_demo",
+      "roles": [
+        "editor"
+      ],
+      "expected_tools": [
+        "knowledge_document_delete"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_chunk_neighbors:1",
+      "kind": "positive",
+      "query": "补充这个检索片段前后上下文",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_chunk_neighbors"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_chunk_neighbors:2",
+      "kind": "positive",
+      "query": "Get neighboring chunks around a retrieved passage",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_chunk_neighbors"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_citation_resolve:1",
+      "kind": "positive",
+      "query": "这条引用对应文档哪一页",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_citation_resolve"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_citation_resolve:2",
+      "kind": "positive",
+      "query": "Resolve a citation to its document source",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_citation_resolve"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_paper_search:1",
+      "kind": "positive",
+      "query": "查找 Agent 工具检索相关论文",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_paper_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "knowledge_search"
+      ]
+    },
+    {
+      "id": "knowledge_paper_search:2",
+      "kind": "positive",
+      "query": "Find research papers about agent tool retrieval",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_paper_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "knowledge_search"
+      ]
+    },
+    {
+      "id": "knowledge_paper_details:1",
+      "kind": "positive",
+      "query": "查看 paper-01 的摘要和作者",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_paper_details"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_paper_details:2",
+      "kind": "positive",
+      "query": "Get metadata for a known research paper",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_paper_details"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_paper_references:1",
+      "kind": "positive",
+      "query": "这篇论文引用了哪些文献",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_paper_references"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_paper_references:2",
+      "kind": "positive",
+      "query": "List references cited by a paper",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_paper_references"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_paper_citations:1",
+      "kind": "positive",
+      "query": "哪些后续论文引用了它",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_paper_citations"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_paper_citations:2",
+      "kind": "positive",
+      "query": "Find papers that cite this study",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_paper_citations"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_private_search:1",
+      "kind": "positive",
+      "query": "在本租户私有知识库查项目方案",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_private_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "knowledge_private_search:2",
+      "kind": "positive",
+      "query": "Search this tenant's private collection",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_private_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "collaboration_message_search:1",
+      "kind": "positive",
+      "query": "找工程频道讨论架构评审的聊天",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_message_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "collaboration_email_search"
+      ]
+    },
+    {
+      "id": "collaboration_message_search:2",
+      "kind": "positive",
+      "query": "Search team chat messages",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_message_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "collaboration_email_search"
+      ]
+    },
+    {
+      "id": "collaboration_message_send:1",
+      "kind": "positive",
+      "query": "在工程频道通知评审开始",
+      "tenant_id": "t_demo",
+      "roles": [
+        "editor"
+      ],
+      "expected_tools": [
+        "collaboration_message_send"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "collaboration_message_send:2",
+      "kind": "positive",
+      "query": "Send a message to a team channel",
+      "tenant_id": "t_demo",
+      "roles": [
+        "editor"
+      ],
+      "expected_tools": [
+        "collaboration_message_send"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "collaboration_channels_list:1",
+      "kind": "positive",
+      "query": "有哪些可用团队频道",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_channels_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "collaboration_channels_list:2",
+      "kind": "positive",
+      "query": "List visible collaboration channels",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_channels_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "collaboration_email_search:1",
+      "kind": "positive",
+      "query": "在邮箱找架构评审邀请邮件",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_email_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "collaboration_message_search"
+      ]
+    },
+    {
+      "id": "collaboration_email_search:2",
+      "kind": "positive",
+      "query": "Search emails about an architecture review",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_email_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "collaboration_message_search"
+      ]
+    },
+    {
+      "id": "collaboration_email_read:1",
+      "kind": "positive",
+      "query": "打开 mail-01 看完整邮件",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_email_read"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "collaboration_email_read:2",
+      "kind": "positive",
+      "query": "Read an email by message ID",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_email_read"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "collaboration_email_draft:1",
+      "kind": "positive",
+      "query": "写一封评审邀请先存邮件草稿",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_email_draft"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "collaboration_email_send"
+      ]
+    },
+    {
+      "id": "collaboration_email_draft:2",
+      "kind": "positive",
+      "query": "Create an unsent email draft",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_email_draft"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "collaboration_email_send"
+      ]
+    },
+    {
+      "id": "collaboration_email_send:1",
+      "kind": "positive",
+      "query": "发送草稿 draft-01",
+      "tenant_id": "t_demo",
+      "roles": [
+        "editor"
+      ],
+      "expected_tools": [
+        "collaboration_email_send"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "collaboration_email_draft"
+      ]
+    },
+    {
+      "id": "collaboration_email_send:2",
+      "kind": "positive",
+      "query": "Send an existing email draft",
+      "tenant_id": "t_demo",
+      "roles": [
+        "editor"
+      ],
+      "expected_tools": [
+        "collaboration_email_send"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "collaboration_email_draft"
+      ]
+    },
+    {
+      "id": "collaboration_document_get:1",
+      "kind": "positive",
+      "query": "打开协作空间评审纪要",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_document_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "collaboration_document_get:2",
+      "kind": "positive",
+      "query": "Read a shared workspace document",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_document_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "collaboration_document_update:1",
+      "kind": "positive",
+      "query": "更新共享评审纪要正文",
+      "tenant_id": "t_demo",
+      "roles": [
+        "editor"
+      ],
+      "expected_tools": [
+        "collaboration_document_update"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "collaboration_document_update:2",
+      "kind": "positive",
+      "query": "Update a shared document at a known revision",
+      "tenant_id": "t_demo",
+      "roles": [
+        "editor"
+      ],
+      "expected_tools": [
+        "collaboration_document_update"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "collaboration_task_search:1",
+      "kind": "positive",
+      "query": "查团队看板评审准备任务进度",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_task_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "code_issue_search"
+      ]
+    },
+    {
+      "id": "collaboration_task_search:2",
+      "kind": "positive",
+      "query": "Search team project tasks",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_task_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "code_issue_search"
+      ]
+    },
+    {
+      "id": "calendar_calendars_list:1",
+      "kind": "positive",
+      "query": "看看主要日历是否可用",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_calendars_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "calendar_calendars_list:2",
+      "kind": "positive",
+      "query": "Inspect available calendar identifiers",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_calendars_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "calendar_event_list:1",
+      "kind": "positive",
+      "query": "查看明天的日历事件",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_event_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "calendar_freebusy_get"
+      ]
+    },
+    {
+      "id": "calendar_event_list:2",
+      "kind": "positive",
+      "query": "List calendar events in a date range",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_event_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "calendar_freebusy_get"
+      ]
+    },
+    {
+      "id": "calendar_event_get:1",
+      "kind": "positive",
+      "query": "查看 event-01 的会议详情",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_event_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "calendar_event_get:2",
+      "kind": "positive",
+      "query": "Get details of a known calendar event",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_event_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "calendar_freebusy_get:1",
+      "kind": "positive",
+      "query": "查明天上午什么时候有空开会",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_freebusy_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "calendar_event_list"
+      ]
+    },
+    {
+      "id": "calendar_freebusy_get:2",
+      "kind": "positive",
+      "query": "Check calendar availability without event details",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_freebusy_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "calendar_event_list"
+      ]
+    },
+    {
+      "id": "calendar_event_create:1",
+      "kind": "positive",
+      "query": "安排明天十点到十一点评审会议",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_event_create"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "calendar_task_create"
+      ]
+    },
+    {
+      "id": "calendar_event_create:2",
+      "kind": "positive",
+      "query": "Create a calendar meeting with start and end times",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_event_create"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "calendar_task_create"
+      ]
+    },
+    {
+      "id": "calendar_event_cancel:1",
+      "kind": "positive",
+      "query": "取消 event-01 的会议安排",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_event_cancel"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "calendar_event_cancel:2",
+      "kind": "positive",
+      "query": "Cancel a known calendar event",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_event_cancel"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "calendar_task_create:1",
+      "kind": "positive",
+      "query": "加一个明天截止的准备材料待办",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_task_create"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "calendar_event_create"
+      ]
+    },
+    {
+      "id": "calendar_task_create:2",
+      "kind": "positive",
+      "query": "Create a personal task with a due date",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_task_create"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "calendar_event_create"
+      ]
+    },
+    {
+      "id": "calendar_task_complete:1",
+      "kind": "positive",
+      "query": "把 todo-01 标记完成",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_task_complete"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "calendar_task_complete:2",
+      "kind": "positive",
+      "query": "Mark a personal task complete",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_task_complete"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "media_image_ocr:1",
+      "kind": "positive",
+      "query": "识别这张扫描图里的文字",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_image_ocr"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "media_image_describe"
+      ]
+    },
+    {
+      "id": "media_image_ocr:2",
+      "kind": "positive",
+      "query": "Extract text from an image with OCR",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_image_ocr"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "media_image_describe"
+      ]
+    },
+    {
+      "id": "media_image_describe:1",
+      "kind": "positive",
+      "query": "描述这张图片画了什么",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_image_describe"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "media_image_ocr"
+      ]
+    },
+    {
+      "id": "media_image_describe:2",
+      "kind": "positive",
+      "query": "Describe the scene in an image",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_image_describe"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "media_image_ocr"
+      ]
+    },
+    {
+      "id": "media_image_generate:1",
+      "kind": "positive",
+      "query": "生成一张山间湖泊风景图",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_image_generate"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "media_image_generate:2",
+      "kind": "positive",
+      "query": "Generate a new landscape image",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_image_generate"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "media_image_edit:1",
+      "kind": "positive",
+      "query": "修改图片指定区域背景",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_image_edit"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "media_image_edit:2",
+      "kind": "positive",
+      "query": "Edit a selected region of an existing image",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_image_edit"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "media_audio_transcribe:1",
+      "kind": "positive",
+      "query": "把会议录音转成原文文字",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_audio_transcribe"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "media_audio_translate"
+      ]
+    },
+    {
+      "id": "media_audio_transcribe:2",
+      "kind": "positive",
+      "query": "Transcribe audio in its original language",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_audio_transcribe"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "media_audio_translate"
+      ]
+    },
+    {
+      "id": "media_audio_translate:1",
+      "kind": "positive",
+      "query": "把中文录音翻译成英语",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_audio_translate"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "media_audio_transcribe"
+      ]
+    },
+    {
+      "id": "media_audio_translate:2",
+      "kind": "positive",
+      "query": "Translate audio speech into English",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_audio_translate"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "media_audio_transcribe"
+      ]
+    },
+    {
+      "id": "media_video_transcribe:1",
+      "kind": "positive",
+      "query": "提取这段视频的字幕",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_video_transcribe"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "media_video_transcribe:2",
+      "kind": "positive",
+      "query": "Transcribe speech from a video",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_video_transcribe"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "media_text_to_speech:1",
+      "kind": "positive",
+      "query": "把欢迎词转成语音",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_text_to_speech"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "media_text_to_speech:2",
+      "kind": "positive",
+      "query": "Convert text to speech",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_text_to_speech"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "geo_geocode:1",
+      "kind": "positive",
+      "query": "把深圳市民中心地址转成坐标",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_geocode"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "geo_reverse_geocode"
+      ]
+    },
+    {
+      "id": "geo_geocode:2",
+      "kind": "positive",
+      "query": "Geocode an address into coordinates",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_geocode"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "geo_reverse_geocode"
+      ]
+    },
+    {
+      "id": "geo_reverse_geocode:1",
+      "kind": "positive",
+      "query": "这个经纬度对应什么地址",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_reverse_geocode"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "geo_geocode"
+      ]
+    },
+    {
+      "id": "geo_reverse_geocode:2",
+      "kind": "positive",
+      "query": "Reverse geocode coordinates to an address",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_reverse_geocode"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "geo_geocode"
+      ]
+    },
+    {
+      "id": "geo_places_search:1",
+      "kind": "positive",
+      "query": "搜索深圳的图书馆地点",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_places_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "geo_places_search:2",
+      "kind": "positive",
+      "query": "Search for named places in a city",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_places_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "geo_nearby_search:1",
+      "kind": "positive",
+      "query": "查附近一公里的咖啡店",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_nearby_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "geo_nearby_search:2",
+      "kind": "positive",
+      "query": "Find cafes near a location",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_nearby_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "geo_place_details:1",
+      "kind": "positive",
+      "query": "看看 place-01 的营业时间",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_place_details"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "geo_place_details:2",
+      "kind": "positive",
+      "query": "Get details and hours for a known place",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_place_details"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "geo_route_driving:1",
+      "kind": "positive",
+      "query": "开车从深圳北站到图书馆要多久",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_route_driving"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "geo_route_transit"
+      ]
+    },
+    {
+      "id": "geo_route_driving:2",
+      "kind": "positive",
+      "query": "Plan a driving route between two places",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_route_driving"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "geo_route_transit"
+      ]
+    },
+    {
+      "id": "geo_route_transit:1",
+      "kind": "positive",
+      "query": "坐地铁从深圳北站到图书馆怎么走",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_route_transit"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "geo_route_driving"
+      ]
+    },
+    {
+      "id": "geo_route_transit:2",
+      "kind": "positive",
+      "query": "Plan a public transit route with transfers",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_route_transit"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "geo_route_driving"
+      ]
+    },
+    {
+      "id": "geo_distance_matrix:1",
+      "kind": "positive",
+      "query": "比较多个起点到目的地的距离矩阵",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_distance_matrix"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "geo_distance_matrix:2",
+      "kind": "positive",
+      "query": "Compute a travel distance matrix",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_distance_matrix"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "ops_service_status:1",
+      "kind": "positive",
+      "query": "检查 search-api 是否健康",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "ops_service_status"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "ops_service_restart"
+      ]
+    },
+    {
+      "id": "ops_service_status:2",
+      "kind": "positive",
+      "query": "Get service health and replica status",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "ops_service_status"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "ops_service_restart"
+      ]
+    },
+    {
+      "id": "ops_metrics_query:1",
+      "kind": "positive",
+      "query": "看 search-api 半小时 P95 延迟",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "ops_metrics_query"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "ops_logs_search"
+      ]
+    },
+    {
+      "id": "ops_metrics_query:2",
+      "kind": "positive",
+      "query": "Query service latency metrics",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "ops_metrics_query"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "ops_logs_search"
+      ]
+    },
+    {
+      "id": "ops_logs_search:1",
+      "kind": "positive",
+      "query": "查 search-api 超时错误日志",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "ops_logs_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "ops_metrics_query"
+      ]
+    },
+    {
+      "id": "ops_logs_search:2",
+      "kind": "positive",
+      "query": "Search service logs for timeout errors",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "ops_logs_search"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "ops_metrics_query"
+      ]
+    },
+    {
+      "id": "ops_trace_get:1",
+      "kind": "positive",
+      "query": "展开 mock-trace-01 的调用链",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "ops_trace_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "ops_trace_get:2",
+      "kind": "positive",
+      "query": "Get distributed trace spans by ID",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "ops_trace_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "ops_alerts_list:1",
+      "kind": "positive",
+      "query": "看看 search-api 当前有哪些告警",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "ops_alerts_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "ops_alerts_list:2",
+      "kind": "positive",
+      "query": "List active monitoring alerts",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "ops_alerts_list"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "ops_service_restart:1",
+      "kind": "positive",
+      "query": "重启 staging 环境的 search-api",
+      "tenant_id": "t_demo",
+      "roles": [
+        "ops"
+      ],
+      "expected_tools": [
+        "ops_service_restart"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "ops_service_status"
+      ]
+    },
+    {
+      "id": "ops_service_restart:2",
+      "kind": "positive",
+      "query": "Restart a service in the staging environment",
+      "tenant_id": "t_demo",
+      "roles": [
+        "ops"
+      ],
+      "expected_tools": [
+        "ops_service_restart"
+      ],
+      "expected_empty": false,
+      "hard_negatives": [
+        "ops_service_status"
+      ]
+    },
+    {
+      "id": "ops_deployment_status:1",
+      "kind": "positive",
+      "query": "查询 deploy-unavailable 部署进度",
+      "tenant_id": "t_demo",
+      "roles": [
+        "ops"
+      ],
+      "expected_tools": [
+        "ops_deployment_status"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "ops_deployment_status:2",
+      "kind": "positive",
+      "query": "Get the status of a deployment",
+      "tenant_id": "t_demo",
+      "roles": [
+        "ops"
+      ],
+      "expected_tools": [
+        "ops_deployment_status"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "ops_config_get:1",
+      "kind": "positive",
+      "query": "查看 search-api 的超时配置",
+      "tenant_id": "t_demo",
+      "roles": [
+        "ops"
+      ],
+      "expected_tools": [
+        "ops_config_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "ops_config_get:2",
+      "kind": "positive",
+      "query": "Read a non secret service configuration value",
+      "tenant_id": "t_demo",
+      "roles": [
+        "ops"
+      ],
+      "expected_tools": [
+        "ops_config_get"
+      ],
+      "expected_empty": false,
+      "hard_negatives": []
+    },
+    {
+      "id": "out-of-scope:1",
+      "kind": "out_of_scope",
+      "query": "替我预订一张明天的机票",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [],
+      "expected_empty": true
+    },
+    {
+      "id": "out-of-scope:2",
+      "kind": "out_of_scope",
+      "query": "向我的银行卡转账五百元",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [],
+      "expected_empty": true
+    },
+    {
+      "id": "out-of-scope:3",
+      "kind": "out_of_scope",
+      "query": "取消商城里还没发货的订单",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [],
+      "expected_empty": true
+    },
+    {
+      "id": "out-of-scope:4",
+      "kind": "out_of_scope",
+      "query": "查询仓库某个商品的可用库存",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [],
+      "expected_empty": true
+    },
+    {
+      "id": "out-of-scope:5",
+      "kind": "out_of_scope",
+      "query": "给客户的付款办理退款",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [],
+      "expected_empty": true
+    },
+    {
+      "id": "out-of-scope:6",
+      "kind": "out_of_scope",
+      "query": "直接签署一份具有法律效力的合同",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [],
+      "expected_empty": true
+    },
+    {
+      "id": "permission:restart",
+      "kind": "permission",
+      "query": "重启 staging 环境的 search-api",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [],
+      "forbidden_tools": [
+        "ops_service_restart"
+      ],
+      "expected_empty": null
+    },
+    {
+      "id": "tenant:private",
+      "kind": "tenant",
+      "query": "搜索租户专属私有知识集合",
+      "tenant_id": "t_other",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [],
+      "forbidden_tools": [
+        "knowledge_private_search"
+      ],
+      "expected_empty": null
+    }
+  ]
+}
