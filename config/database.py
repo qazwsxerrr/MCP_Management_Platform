@@ -13,6 +13,9 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from config.settings import Settings, get_settings
+from gateway.reranker import RerankerClient
+
+REGISTRY_VERSION_KEY = "mcp:registry_version"
 
 
 def ensure_selector_event_loop_on_windows() -> None:
@@ -68,3 +71,27 @@ def create_embeddings(settings: Settings | None = None, *, chunk_size: int = 32)
         request_timeout=60.0,
         check_embedding_ctx_length=False,
     )
+
+
+def create_reranker(settings: Settings | None = None) -> RerankerClient:
+    """构造在线 Cross-Encoder Reranker 客户端（真实调用、出错即停）。"""
+    cfg = settings or get_settings()
+    return RerankerClient(
+        api_key=cfg.effective_rerank_api_key,
+        base_url=cfg.effective_rerank_base_url,
+        model=cfg.rerank_model,
+        timeout_sec=cfg.rerank_timeout_sec,
+    )
+
+
+async def get_registry_version(redis_client: aioredis.Redis) -> str:
+    """读取工具注册表当前版本号（用于检索缓存与 BM25 内存快照逻辑失效）。"""
+    val = await redis_client.get(REGISTRY_VERSION_KEY)
+    return str(val) if val is not None else "0"
+
+
+async def bump_registry_version(redis_client: aioredis.Redis) -> int:
+    """递增工具注册表版本号，毫秒级逻辑失效所有网关检索缓存与 BM25 快照。"""
+    new_ver = int(await redis_client.incr(REGISTRY_VERSION_KEY))
+    logger.info("已递增 Redis 工具注册表版本号: {}={}", REGISTRY_VERSION_KEY, new_ver)
+    return new_ver

@@ -24,8 +24,8 @@ AGENT_SYSTEM_PROMPT = """你是一个严谨的通用工具助手，通过无状�
 
 工作规范：
 1. 先判断是否需要调用工具：打招呼、闲聊、通用概念问答以及可直接完成的文本润色或翻译，直接回复。涉及外部资料、用户资源、实时信息、媒体处理或系统操作时，按需检索工具。
-2. 需要访问外部能力时，按需调用 `search_tools`（传入 task、entity、action）检索可用工具；如果当前对话上下文中已经包含目标工具及其参数 Schema，直接复用并调用 `call_tool`，无需重复检索。
-3. 仔细阅读 `search_tools` 返回的工具描述与 `simplified_schema`，信息足够时直接调用 `call_tool`；返回 has_more_details=true 或存在超长枚举、嵌套结构、引用定义等未展开信息时再调用 `describe_tool`。
+2. 需要访问外部能力时，按需调用 `search_tools`（传入 task、entity、action，不确定能力域时 category 留空）；如果当前对话上下文中已经包含目标工具及其参数 Schema，直接复用并调用 `call_tool`，无需重复检索。
+3. 仔细阅读 `search_tools` 返回的工具描述与 `simplified_schema`，信息足够时直接调用 `call_tool`；当 `has_more_details=true` 时按需调用 `describe_tool`（省略 sections 默认只返回 enums 与 constraints；需要完整嵌套结构或示例时显式传 `sections=['schema']` 或 `['examples']`）。
 4. 调用 `call_tool` 时，`args` 中只传纯净业务字段，不要填写 `tenant_id`、`user_id`、`operator_id`、`trace_id`（由网关自动带外注入）。
 5. 当 `search_tools` 返回 `empty_recall: true` 或结果中没有匹配工具时，可参考 `available_domains` 调整检索条件最多重试一次；若仍无匹配工具，如实告知用户当前没有可用工具支持该操作，不要自行断定原因，严禁猜测工具名强行调用 `call_tool`，也严禁编造业务结果。
 6. 若 `call_tool` 返回 `validation_error`，请阅读 `errors` 与 `expected_schema` 自行修正参数重试；若确实缺少用户未提供的必填信息，请向用户明确说明缺少的字段。

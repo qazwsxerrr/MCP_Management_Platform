@@ -8,7 +8,7 @@ from jsonschema import Draft202012Validator, ValidationError
 
 from scripts.generate_mock_tools import (
     CONFUSION_PAIRS, DOMAIN_COUNTS, EVAL_PATH, OUTPUT_PATH, SOURCE_PROFILES,
-    build_100_mock_tools, build_eval_cases, validate_tools,
+    build_100_mock_tools, build_category_robustness_cases, build_eval_cases, build_multi_intent_cases, validate_tools,
 )
 from config.server_registry import GatewayPolicyConfig
 from gateway.retriever import simplify_schema
@@ -73,16 +73,27 @@ def test_progressive_schema_disclosure_handles_complex_third_party_shapes():
 def test_eval_labels_and_hard_negatives_are_consistent():
     tools = build_100_mock_tools()
     cases = build_eval_cases(tools)
-    assert json.loads(EVAL_PATH.read_text(encoding="utf-8"))["cases"] == cases
+    eval_doc = json.loads(EVAL_PATH.read_text(encoding="utf-8"))
+    assert eval_doc["cases"] == cases
+    assert eval_doc["multi_intent_cases"] == build_multi_intent_cases()
+    assert eval_doc["category_robustness_cases"] == build_category_robustness_cases(tools)
     assert len({c["id"] for c in cases}) == len(cases) == 208
     assert Counter(c["kind"] for c in cases) == {"positive": 200, "out_of_scope": 6, "permission": 1, "tenant": 1}
     by_name = {t["tool_name"]: t for t in tools}
     for c in cases:
+        assert c["entity"]
+        assert c["action"] in {"read", "write", "delete", "any"}
         for name in c["expected_tools"]:
             t = by_name[name]
             assert set(c["roles"]) & set(t["roles"])
             assert not t["tenant_ids"] or c["tenant_id"] in t["tenant_ids"]
         assert not set(c.get("hard_negatives", [])) & set(c["expected_tools"])
+    for c in [*eval_doc["multi_intent_cases"], *eval_doc["category_robustness_cases"]]:
+        assert c["entity"]
+        for name in c["expected_tools"]:
+            t = by_name[name]
+            assert set(c["roles"]) & set(t["roles"]), f"{c['id']} -> {name}"
+            assert not t["tenant_ids"] or c["tenant_id"] in t["tenant_ids"]
     assert len(CONFUSION_PAIRS) == 20
     assert sum(by_name[a]["domain"] != by_name[b]["domain"] for a, b in CONFUSION_PAIRS) >= 4
 

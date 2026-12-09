@@ -16,13 +16,24 @@ from config.settings import get_settings
 
 
 class GatewayPolicyConfig(BaseModel):
-    """网关基础检索与 Schema 精简参数。"""
+    """网关四阶段检索、重排、缓存与 Schema 精简策略参数。"""
 
-    default_top_k: int = 5
-    max_top_k: int = 10
-    min_score: float = 0.60
-    schema_desc_max_len: int = 80
-    inline_enum_max_items: int = 10
+    default_top_k: int = Field(5, ge=1, le=20)
+    dense_top_k: int = Field(20, ge=1, le=100)
+    bm25_top_k: int = Field(20, ge=1, le=100)
+    rrf_k: int = Field(60, ge=1)
+    rrf_dense_weight: float = Field(1.0, ge=0.0)
+    rrf_bm25_weight: float = Field(1.0, ge=0.0)
+    rrf_top_n: int = Field(15, ge=1, le=50)
+    min_rerank_score: float = Field(0.010, ge=0.0, le=1.0)
+    relative_cutoff_ratio: float = Field(0.05, ge=0.0, le=1.0)
+    action_match_bonus: float = Field(0.03, ge=0.0, le=0.5)
+    category_match_bonus: float = Field(0.03, ge=0.0, le=0.5)
+    enable_mmr: bool = True
+    mmr_lambda: float = Field(0.85, ge=0.0, le=1.0)
+    search_cache_ttl_sec: int = Field(60, ge=0)
+    schema_desc_max_len: int = Field(80, ge=20)
+    inline_enum_max_items: int = Field(10, ge=1)
     stripped_fields: list[str] = Field(
         default_factory=lambda: ["tenant_id", "user_id", "operator_id", "trace_id"]
     )

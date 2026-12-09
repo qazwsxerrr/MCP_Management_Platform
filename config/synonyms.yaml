@@ -1,0 +1,248 @@
+# 轻量能力域别名表、中英/技术同义词扩展表与停用词表
+# 仅用于检索期 Query 归一化、BM25 词法扩展与 category 同域温和加权，不参与 SQL 硬过滤
+
+domain_aliases:
+  web:
+    - web
+    - webpage
+    - browser
+    - internet
+    - news
+    - rss
+    - 网页
+    - 网站
+    - 浏览器
+    - 网络
+    - 新闻
+    - 链接
+    - 订阅源
+  files:
+    - files
+    - file
+    - fs
+    - filesystem
+    - disk
+    - drive
+    - cloud_drive
+    - storage
+    - 文件
+    - 本地文件
+    - 目录
+    - 文件夹
+    - 云盘
+    - 网盘
+    - 磁盘
+  code:
+    - code
+    - repo
+    - repository
+    - git
+    - github
+    - gitlab
+    - ci
+    - pr
+    - 代码
+    - 代码库
+    - 代码仓库
+    - 仓库
+    - 分支
+    - 提交
+    - 工作流
+  database:
+    - database
+    - db
+    - sql
+    - postgres
+    - mysql
+    - table
+    - warehouse
+    - 数据库
+    - 数据表
+    - 数仓
+    - 表结构
+  knowledge:
+    - knowledge
+    - kb
+    - wiki
+    - docs
+    - doc
+    - document
+    - documents
+    - paper
+    - papers
+    - 知识库
+    - 知识
+    - 文档库
+    - 论文
+    - 文献
+    - 笔记
+  collaboration:
+    - collaboration
+    - collab
+    - chat
+    - message
+    - mail
+    - email
+    - team
+    - im
+    - 协作
+    - 邮件
+    - 邮箱
+    - 消息
+    - 聊天
+    - 通知
+    - 频道
+    - 团队
+  calendar:
+    - calendar
+    - schedule
+    - event
+    - events
+    - meeting
+    - todo
+    - 日历
+    - 日程
+    - 会议
+    - 活动
+    - 提醒
+    - 待办
+  media:
+    - media
+    - image
+    - images
+    - audio
+    - video
+    - ocr
+    - tts
+    - 媒体
+    - 图片
+    - 图像
+    - 音频
+    - 录音
+    - 语音
+    - 视频
+  geo:
+    - geo
+    - map
+    - maps
+    - location
+    - route
+    - navigation
+    - poi
+    - 地图
+    - 地理
+    - 导航
+    - 路线
+    - 位置
+    - 地址
+    - 坐标
+  ops:
+    - ops
+    - devops
+    - monitoring
+    - observability
+    - logs
+    - metrics
+    - deploy
+    - service
+    - 运维
+    - 监控
+    - 日志
+    - 指标
+    - 告警
+    - 服务
+    - 部署
+
+synonyms:
+  - [网页, 页面, 链接, web, page, url]
+  - [新闻, 报道, 资讯, news, article]
+  - [截图, 截屏, screenshot]
+  - [爬虫, 抓取, 采集, crawl, scrape]
+  - [订阅源, rss, atom, feed]
+  - [文件, 文本文件, file, files, path]
+  - [目录, 文件夹, directory, folder, list]
+  - [云盘, 网盘, cloud, drive]
+  - [分享链接, 共享链接, share, link]
+  - [压缩, 打包, 归档, archive, zip]
+  - [代码, 源码, code, source]
+  - [仓库, 代码库, repo, repository]
+  - [拉取请求, 合并请求, pr, pull, request]
+  - [提交, commit, commits]
+  - [分支, branch]
+  - [差异, 变更, diff]
+  - [缺陷, 工单, issue, bug]
+  - [流水线, 工作流, 构建, ci, workflow, pipeline]
+  - [数据库, 数仓, db, database, sql]
+  - [表结构, 字段定义, schema, table]
+  - [执行计划, explain, plan]
+  - [导出, export]
+  - [知识库, 内部文档, wiki, knowledge, kb, document]
+  - [论文, 文献, paper, arxiv]
+  - [邮件, 邮箱, email, mail]
+  - [草稿, draft]
+  - [发送, 寄出, send]
+  - [消息, 聊天, 频道, message, chat, channel]
+  - [任务, 看板, task, tasks]
+  - [日历, 日程, 会议, calendar, event, meeting]
+  - [空档, 有空, 忙闲, freebusy, availability]
+  - [取消, cancel]
+  - [图片, 图像, image, photo]
+  - [文字识别, 识别文字, ocr]
+  - [录音, 音频, 语音, audio, speech]
+  - [转文字, 转写, 转录, 字幕, transcribe, transcript]
+  - [配音, 朗读, 合成语音, tts, synthesize]
+  - [视频, video]
+  - [翻译, translate]
+  - [地图, 位置, 地址, 坐标, 经纬度, geo, geocode, address, coordinate]
+  - [驾车, 开车, driving, route]
+  - [公交, 地铁, 换乘, transit, route]
+  - [周边, 附近, poi, nearby, place]
+  - [运维, 服务, ops, service]
+  - [健康, 状态, status, health]
+  - [重启, restart]
+  - [指标, 延迟, 监控, metrics, latency, p95]
+  - [日志, 报错, logs, log, error]
+  - [调用链, 链路, trace, span]
+  - [告警, 报警, alerts, alert]
+  - [部署, 发布, deployment, deploy]
+  - [配置, config, configuration]
+
+stopwords:
+  - 的
+  - 了
+  - 和
+  - 与
+  - 及
+  - 在
+  - 是
+  - 把
+  - 给
+  - 请
+  - 帮
+  - 我
+  - 一下
+  - 一个
+  - 这个
+  - 那个
+  - 指定
+  - 相关
+  - 资源
+  - 进行
+  - 使用
+  - 需要
+  - a
+  - an
+  - the
+  - of
+  - to
+  - in
+  - on
+  - for
+  - with
+  - by
+  - from
+  - is
+  - are
+  - be
+  - this
+  - that

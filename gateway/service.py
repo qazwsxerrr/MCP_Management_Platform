@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from config.server_registry import GatewayPolicyConfig, MCPServerConfig
+from gateway.reranker import RerankerClient
 from gateway.retriever import ActionFilter, DescribeSection, RequestIdentity, ToolRetriever
 from gateway.router import forward_tool_call
 from gateway.validator import validate_and_prepare_call
@@ -36,12 +37,14 @@ class GatewayService:
         pool: AsyncConnectionPool,
         redis_client: aioredis.Redis,
         embeddings: OpenAIEmbeddings,
+        reranker: RerankerClient,
         policy: GatewayPolicyConfig,
     ) -> None:
         self.pool = pool
         self.redis = redis_client
+        self.reranker = reranker
         self.policy = policy
-        self.retriever = ToolRetriever(pool, embeddings, policy)
+        self.retriever = ToolRetriever(pool, redis_client, embeddings, reranker, policy)
 
     async def _log_call(
         self,
@@ -83,27 +86,45 @@ class GatewayService:
         entity: str,
         action: ActionFilter = "any",
         category: str | None = None,
-        top_k: int | None = None,
         identity: RequestIdentity,
     ) -> dict[str, Any]:
         start = time.perf_counter()
-        req = {"task": task, "entity": entity, "action": action, "category": category, "top_k": top_k}
+        req = {"task": task, "entity": entity, "action": action, "category": category}
         try:
-            result = await self.retriever.search_tools(
-                task=task, entity=entity, action=action, category=category, top_k=top_k, identity=identity
+            exec_res = await self.retriever.search_tools(
+                task=task,
+                entity=entity,
+                action=action,
+                category=category,
+                identity=identity,
             )
-            matched = [i["tool_name"] for items in result.get("grouped_tools", {}).values() for i in items]
+            payload = exec_res.payload
+            matched = [i["tool_name"] for items in payload.get("grouped_tools", {}).values() for i in items]
             await self._log_call(
-                identity, "search", start,
+                identity,
+                "search",
+                start,
                 request_payload=req,
-                response_summary={"empty_recall": result.get("empty_recall", False), "total_matched": result.get("total_matched", 0), "matched_tools": matched},
+                response_summary={
+                    "empty_recall": payload.get("empty_recall", False),
+                    "total_matched": payload.get("total_matched", 0),
+                    "matched_tools": matched,
+                    "cache_hit": exec_res.cache_hit,
+                    "timings_ms": exec_res.timings_ms,
+                    "diagnostics": exec_res.diagnostics,
+                },
                 status="ok",
             )
-            return result
+            return payload
         except Exception as exc:
             await self._log_call(
-                identity, "search", start,
-                request_payload=req, response_summary={}, status="error", error_message=f"{type(exc).__name__}: {exc}",
+                identity,
+                "search",
+                start,
+                request_payload=req,
+                response_summary={},
+                status="error",
+                error_message=f"{type(exc).__name__}: {exc}",
             )
             raise
 
@@ -115,11 +136,15 @@ class GatewayService:
         identity: RequestIdentity,
     ) -> dict[str, Any]:
         start = time.perf_counter()
-        result, status = await self.retriever.describe_tool(tool_name=tool_name, sections=sections, identity=identity)
+        result, status, server_name = await self.retriever.describe_tool(
+            tool_name=tool_name, sections=sections, identity=identity
+        )
         await self._log_call(
-            identity, "describe", start,
+            identity,
+            "describe",
+            start,
             tool_name=tool_name,
-            server_name=result.get("server_name"),
+            server_name=server_name,
             request_payload={"tool_name": tool_name, "sections": sections},
             response_summary={"ok": result.get("ok", False), "returned_sections": list(result.get("sections", {}).keys())},
             status=status,
@@ -131,21 +156,26 @@ class GatewayService:
         self,
         *,
         tool_name: str,
-        args: dict[str, Any] | None = None,
+        args: dict[str, Any] | str | None = None,
         schema_version: str | None = None,
         identity: RequestIdentity,
     ) -> dict[str, Any]:
         start = time.perf_counter()
-        req = {"tool_name": tool_name, "args": args or {}, "schema_version": schema_version}
+        req = {"tool_name": tool_name, "args": args if args is not None else {}, "schema_version": schema_version}
 
         rec, deny_reason = await self.retriever.get_visible_tool_record(tool_name, identity)
         if rec is None:
             status = deny_reason or "not_found"
             msg = f"工具 {tool_name} 不存在" if status == "not_found" else f"工具 {tool_name} 已被禁用或当前角色无权调用 ({status})"
             await self._log_call(
-                identity, "call", start,
-                tool_name=tool_name, request_payload=req, response_summary={"ok": False, "error_type": status},
-                status=status, error_message=msg,
+                identity,
+                "call",
+                start,
+                tool_name=tool_name,
+                request_payload=req,
+                response_summary={"ok": False, "error_type": status},
+                status=status,
+                error_message=msg,
             )
             return {"trace_id": identity.trace_id, "ok": False, "error_type": status, "tool_name": tool_name, "message": msg}
 
@@ -163,38 +193,76 @@ class GatewayService:
             err = {**(outcome.error_payload or {}), "trace_id": identity.trace_id}
             err_type = str(err.get("error_type", "validation_error"))
             await self._log_call(
-                identity, "call", start,
-                tool_name=tool_name, server_name=server_name, request_payload=req,
+                identity,
+                "call",
+                start,
+                tool_name=tool_name,
+                server_name=server_name,
+                request_payload=req,
                 response_summary={"ok": False, "error_type": err_type, "errors": err.get("errors", [])},
-                status=err_type, error_message=str(err.get("hint") or err_type),
+                status=err_type,
+                error_message=str(err.get("hint") or err_type),
             )
             return err
 
         server_cfg = MCPServerConfig(
-            server_name=server_name, transport=rec["transport"], url=rec["url"],
-            is_enabled=rec["server_enabled"], timeout_sec=float(rec["timeout_sec"]),
+            server_name=server_name,
+            transport=rec["transport"],
+            url=rec["url"],
+            is_enabled=rec["server_enabled"],
+            timeout_sec=float(rec["timeout_sec"]),
         )
         try:
             downstream_data = await forward_tool_call(
                 server=server_cfg, tool_name=tool_name, clean_args=outcome.clean_args, meta_context=outcome.meta_context
             )
-            await self._log_call(
-                identity, "call", start,
-                tool_name=tool_name, server_name=server_name,
-                request_payload={"tool_name": tool_name, "clean_args": outcome.clean_args, "stripped_reserved_fields": outcome.stripped_reserved_fields},
-                response_summary={"ok": True, "has_runtime_audit": isinstance(downstream_data, dict) and "_runtime_audit" in downstream_data},
-                status="ok",
-            )
-            return {
-                "trace_id": identity.trace_id, "ok": True, "tool_name": tool_name,
-                "server_name": server_name, "schema_version": rec["schema_version"], "data": downstream_data,
-            }
         except Exception as exc:
             logger.error("下游 MCP 调用失败: server={} tool={} err={}", server_name, tool_name, exc)
             await self._log_call(
-                identity, "call", start,
-                tool_name=tool_name, server_name=server_name,
+                identity,
+                "call",
+                start,
+                tool_name=tool_name,
+                server_name=server_name,
                 request_payload={"tool_name": tool_name, "clean_args": outcome.clean_args},
-                response_summary={"ok": False}, status="error", error_message=f"{type(exc).__name__}: {exc}",
+                response_summary={"ok": False},
+                status="error",
+                error_message=f"{type(exc).__name__}: {exc}",
             )
             raise
+
+        response: dict[str, Any] = {
+            "trace_id": identity.trace_id,
+            "ok": True,
+            "tool_name": tool_name,
+            "schema_version": rec["schema_version"],
+            "data": downstream_data,
+        }
+        try:
+            await self._log_call(
+                identity,
+                "call",
+                start,
+                tool_name=tool_name,
+                server_name=server_name,
+                request_payload={
+                    "tool_name": tool_name,
+                    "clean_args": outcome.clean_args,
+                    "stripped_reserved_fields": outcome.stripped_reserved_fields,
+                },
+                response_summary={
+                    "ok": True,
+                    "has_runtime_audit": isinstance(downstream_data, dict) and "_runtime_audit" in downstream_data,
+                },
+                status="ok",
+            )
+        except Exception as log_exc:
+            logger.exception(
+                "下游调用已成功但写入 call_log 失败（避免误导调用方重试写操作）: server={} tool={} trace={}",
+                server_name,
+                tool_name,
+                identity.trace_id,
+            )
+            response["audit_log_error"] = f"{type(log_exc).__name__}: {log_exc}"
+
+        return response

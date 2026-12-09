@@ -45,6 +45,15 @@ class Settings(BaseSettings):
     embedding_model: str = Field("BAAI/bge-m3", alias="EMBEDDING_MODEL")
     embedding_dim: int = Field(1024, alias="EMBEDDING_DIM")
 
+    # 在线 Rerank 模型配置（未单独设置 API Key / Base URL 时默认复用 Embedding 端点）
+    rerank_api_key: str = Field("", alias="RERANK_API_KEY")
+    rerank_base_url: str = Field("", alias="RERANK_BASE_URL")
+    rerank_model: str = Field("BAAI/bge-reranker-v2-m3", alias="RERANK_MODEL")
+    rerank_timeout_sec: float = Field(30.0, alias="RERANK_TIMEOUT_SEC")
+
+    # 同义词与域别名配置路径
+    synonyms_config: str = Field("config/synonyms.yaml", alias="SYNONYMS_CONFIG")
+
     # 日志配置
     log_level: str = Field("INFO", alias="LOG_LEVEL")
 
@@ -54,6 +63,27 @@ class Settings(BaseSettings):
         if not path.is_absolute():
             path = PROJECT_ROOT / path
         return path
+
+    @property
+    def synonyms_config_path(self) -> Path:
+        path = Path(self.synonyms_config)
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        return path
+
+    @property
+    def effective_rerank_api_key(self) -> str:
+        key = self.rerank_api_key.strip() or self.embedding_api_key.strip()
+        if not key:
+            raise ValueError("未配置 RERANK_API_KEY（且 EMBEDDING_API_KEY 为空）")
+        return key
+
+    @property
+    def effective_rerank_base_url(self) -> str:
+        url = (self.rerank_base_url.strip() or self.embedding_base_url.strip()).rstrip("/")
+        if not url:
+            raise ValueError("未配置 RERANK_BASE_URL（且 EMBEDDING_BASE_URL 为空）")
+        return url
 
 
 @lru_cache(maxsize=1)

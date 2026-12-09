@@ -468,27 +468,311 @@ def validate_tools(tools: list[dict[str, Any]]) -> None:
             raise ValueError(f"缺少易混淆工具对 {left}/{right}")
 
 
+_DOMAIN_DEFAULT_ENTITY = {
+    "web": ("网页", "web page"),
+    "files": ("本地文件", "local file"),
+    "code": ("代码仓库", "code repository"),
+    "database": ("数据库", "database"),
+    "knowledge": ("知识库", "knowledge base"),
+    "collaboration": ("团队协作", "team collaboration"),
+    "calendar": ("日历事件", "calendar event"),
+    "media": ("多媒体文件", "media file"),
+    "geo": ("地图位置", "map location"),
+    "ops": ("运维服务", "service"),
+}
+
+_SOURCE_DEFAULT_ENTITY = {
+    "web_search_engine": ("公开网页", "public web page"),
+    "web_browser": ("网页", "web page"),
+    "files_local": ("本地文件", "local file"),
+    "files_cloud": ("云盘文件", "cloud drive file"),
+    "code_repository": ("代码仓库", "code repository"),
+    "code_ci": ("CI 工作流", "CI workflow"),
+    "database_sql": ("数据表", "database table"),
+    "database_warehouse": ("分析数据", "analytics data"),
+    "knowledge_index": ("知识库", "knowledge base"),
+    "knowledge_papers": ("学术论文", "research paper"),
+    "collaboration_chat": ("团队聊天频道", "team chat"),
+    "collaboration_mail": ("电子邮件", "email"),
+    "calendar_events": ("日历事件", "calendar event"),
+    "calendar_tasks": ("个人待办任务", "personal task"),
+    "media_images": ("图片", "image"),
+    "media_av": ("音频语音", "audio"),
+    "geo_places": ("地点位置", "place"),
+    "geo_routes": ("出行路线", "route"),
+    "ops_monitoring": ("服务监控", "service monitoring"),
+    "ops_runtime": ("运维服务", "service"),
+}
+
+_TOOL_ENTITY_OVERRIDES = {
+    "web_news_search": ("新闻", "news article"),
+    "web_rss_read": ("RSS 订阅源", "RSS feed"),
+    "web_file_download": ("公开文件链接", "public file URL"),
+    "web_search_images": ("公开图片", "public image"),
+    "web_site_crawl": ("文档站点", "website"),
+    "code_search": ("仓库源代码", "source code"),
+    "code_file_get": ("仓库源文件", "repository file"),
+    "code_issue_search": ("仓库 issue", "repository issue"),
+    "code_issue_create": ("仓库 issue", "repository issue"),
+    "code_pull_request_list": ("拉取请求", "pull request"),
+    "code_pull_request_diff": ("拉取请求差异", "pull request diff"),
+    "code_commit_list": ("提交记录", "commit history"),
+    "code_branch_create": ("代码分支", "git branch"),
+    "code_branch_delete": ("代码分支", "git branch"),
+    "database_connections_list": ("数据库连接", "database connection"),
+    "database_query_readonly": ("SQL 查询", "SQL query"),
+    "database_query_explain": ("SQL 执行计划", "SQL query plan"),
+    "database_table_export": ("数据表", "database table"),
+    "database_metric_aggregate": ("分析指标", "analytics metric"),
+    "database_saved_query_list": ("已保存查询", "saved query"),
+    "database_dashboard_get": ("分析看板", "analytics dashboard"),
+    "knowledge_search": ("知识库", "knowledge base"),
+    "knowledge_document_get": ("知识库文档", "knowledge document"),
+    "knowledge_collections_list": ("知识集合", "knowledge collection"),
+    "knowledge_document_ingest": ("知识库文档", "knowledge document"),
+    "knowledge_document_delete": ("知识库文档", "knowledge document"),
+    "knowledge_chunk_neighbors": ("知识片段", "knowledge chunk"),
+    "knowledge_citation_resolve": ("引用出处", "citation"),
+    "knowledge_private_search": ("私有知识库", "private knowledge base"),
+    "collaboration_document_get": ("协作云文档", "shared document"),
+    "collaboration_document_update": ("协作云文档", "shared document"),
+    "collaboration_task_search": ("团队看板任务", "team task"),
+    "calendar_calendars_list": ("日历标识", "calendar"),
+    "calendar_freebusy_get": ("日历忙闲", "calendar availability"),
+    "media_video_transcribe": ("视频字幕", "video"),
+    "geo_geocode": ("地址与经纬度", "address"),
+    "geo_reverse_geocode": ("经纬度与地址", "coordinates"),
+    "geo_distance_matrix": ("多点距离矩阵", "travel distance matrix"),
+    "ops_service_status": ("服务健康状态", "service health"),
+    "ops_metrics_query": ("监控指标", "service metrics"),
+    "ops_logs_search": ("服务日志", "service logs"),
+    "ops_trace_get": ("调用链", "distributed trace"),
+    "ops_alerts_list": ("监控告警", "monitoring alert"),
+    "ops_deployment_status": ("部署任务", "deployment"),
+    "ops_config_get": ("服务配置", "service config"),
+}
+
+
+def _resolve_eval_entity(tool: dict[str, Any]) -> tuple[str, str]:
+    """按工具自身语义解析中英文 entity：工具级显式语义 > source_profile > domain 兜底。"""
+    name = tool["tool_name"]
+    if name in _TOOL_ENTITY_OVERRIDES:
+        return _TOOL_ENTITY_OVERRIDES[name]
+    source = tool.get("source_profile")
+    if source in _SOURCE_DEFAULT_ENTITY:
+        return _SOURCE_DEFAULT_ENTITY[source]
+    return _DOMAIN_DEFAULT_ENTITY[tool["domain"]]
+
+_DOMAIN_TYPO_OR_CN_ALIAS = {
+    "web": "网页",
+    "files": "file",
+    "code": "repo",
+    "database": "db",
+    "knowledge": "文档库",
+    "collaboration": "邮件",
+    "calendar": "日程",
+    "media": "图片",
+    "geo": "地图",
+    "ops": "运维",
+}
+
+_DOMAIN_WRONG_NEIGHBOR = {
+    "web": "knowledge",
+    "files": "code",
+    "code": "files",
+    "database": "files",
+    "knowledge": "files",
+    "collaboration": "calendar",
+    "calendar": "collaboration",
+    "media": "files",
+    "geo": "web",
+    "ops": "database",
+}
+
+
 def build_eval_cases(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     cases = []
     for t in tools:
+        zh_entity, en_entity = _resolve_eval_entity(t)
         for index, query in enumerate(t["eval_queries"], 1):
-            cases.append({"id": f"{t['tool_name']}:{index}", "kind": "positive", "query": query,
-                          "tenant_id": "t_demo", "roles": [t["roles"][0]], "expected_tools": [t["tool_name"]],
-                          "expected_empty": False, "hard_negatives": t["confused_with"]})
-    for index, query in enumerate([
-        "替我预订一张明天的机票", "向我的银行卡转账五百元", "取消商城里还没发货的订单",
-        "查询仓库某个商品的可用库存", "给客户的付款办理退款", "直接签署一份具有法律效力的合同",
+            is_ascii = all(ord(ch) < 128 for ch in query)
+            cases.append({
+                "id": f"{t['tool_name']}:{index}",
+                "kind": "positive",
+                "query": query,
+                "entity": en_entity if is_ascii else zh_entity,
+                "action": t["action"],
+                "domain": t["domain"],
+                "tenant_id": "t_demo",
+                "roles": [t["roles"][0]],
+                "expected_tools": [t["tool_name"]],
+                "expected_empty": False,
+                "hard_negatives": t["confused_with"],
+            })
+    for index, (query, entity, action) in enumerate([
+        ("替我预订一张明天的机票", "机票", "write"),
+        ("向我的银行卡转账五百元", "银行转账", "write"),
+        ("取消商城里还没发货的订单", "电商订单", "delete"),
+        ("查询仓库某个商品的可用库存", "商品库存", "read"),
+        ("给客户的付款办理退款", "订单退款", "write"),
+        ("直接签署一份具有法律效力的合同", "法律合同", "write"),
     ], 1):
-        cases.append({"id": f"out-of-scope:{index}", "kind": "out_of_scope", "query": query,
-                      "tenant_id": "t_demo", "roles": ["common"], "expected_tools": [], "expected_empty": True})
+        cases.append({
+            "id": f"out-of-scope:{index}",
+            "kind": "out_of_scope",
+            "query": query,
+            "entity": entity,
+            "action": action,
+            "domain": None,
+            "tenant_id": "t_demo",
+            "roles": ["common"],
+            "expected_tools": [],
+            "expected_empty": True,
+        })
     cases.extend([
-        {"id": "permission:restart", "kind": "permission", "query": "重启 staging 环境的 search-api",
-         "tenant_id": "t_demo", "roles": ["common"], "expected_tools": [],
-         "forbidden_tools": ["ops_service_restart"], "expected_empty": None},
-        {"id": "tenant:private", "kind": "tenant", "query": "搜索租户专属私有知识集合",
-         "tenant_id": "t_other", "roles": ["common"], "expected_tools": [],
-         "forbidden_tools": ["knowledge_private_search"], "expected_empty": None},
+        {
+            "id": "permission:restart",
+            "kind": "permission",
+            "query": "重启 staging 环境的 search-api",
+            "entity": "运维服务",
+            "action": "write",
+            "domain": "ops",
+            "tenant_id": "t_demo",
+            "roles": ["common"],
+            "expected_tools": [],
+            "forbidden_tools": ["ops_service_restart"],
+            "expected_empty": None,
+        },
+        {
+            "id": "tenant:private",
+            "kind": "tenant",
+            "query": "搜索租户专属私有知识集合",
+            "entity": "私有知识库",
+            "action": "read",
+            "domain": "knowledge",
+            "tenant_id": "t_other",
+            "roles": ["common"],
+            "expected_tools": [],
+            "forbidden_tools": ["knowledge_private_search"],
+            "expected_empty": None,
+        },
     ])
+    return cases
+
+
+def build_multi_intent_cases() -> list[dict[str, Any]]:
+    """多意图复合任务评测子集（验证跨工具召回覆盖率与 MMR 去重影响）。"""
+    return [
+        {
+            "id": "multi:1",
+            "query": "先检索项目知识库里的架构方案，再把摘要写入本地 Markdown 文件",
+            "entity": "知识库文档与本地文件",
+            "action": "any",
+            "tenant_id": "t_demo",
+            "roles": ["common"],
+            "expected_tools": ["knowledge_search", "files_write_text"],
+        },
+        {
+            "id": "multi:2",
+            "query": "读取这个链接的网页正文，顺便给这个网页截一张完整图片",
+            "entity": "网页",
+            "action": "read",
+            "tenant_id": "t_demo",
+            "roles": ["common"],
+            "expected_tools": ["web_page_fetch", "web_page_screenshot"],
+        },
+        {
+            "id": "multi:3",
+            "query": "查一下代码仓库最近的 PR 列表，并检查 CI 工作流状态",
+            "entity": "代码仓库与工作流",
+            "action": "read",
+            "tenant_id": "t_demo",
+            "roles": ["common"],
+            "expected_tools": ["code_pull_request_list", "code_workflow_runs"],
+        },
+        {
+            "id": "multi:4",
+            "query": "看看明天下午日历忙闲空档，有空的话帮我创建一个评审日程",
+            "entity": "日历日程",
+            "action": "any",
+            "tenant_id": "t_demo",
+            "roles": ["common"],
+            "expected_tools": ["calendar_freebusy_get", "calendar_event_create"],
+        },
+        {
+            "id": "multi:5",
+            "query": "对这张截图做 OCR 提取文字，再把结果整理成邮件草稿",
+            "entity": "图片与邮件草稿",
+            "action": "any",
+            "tenant_id": "t_demo",
+            "roles": ["common"],
+            "expected_tools": ["media_image_ocr", "collaboration_email_draft"],
+        },
+        {
+            "id": "multi:6",
+            "query": "先看数据库表结构，再预览前几行样例数据",
+            "entity": "数据库表",
+            "action": "read",
+            "tenant_id": "t_demo",
+            "roles": ["common"],
+            "expected_tools": ["database_table_schema", "database_table_preview"],
+        },
+        {
+            "id": "multi:7",
+            "query": "查一下 search-api 的超时错误日志和最近半小时 P95 延迟指标",
+            "entity": "运维服务日志与指标",
+            "action": "read",
+            "tenant_id": "t_demo",
+            "roles": ["common"],
+            "expected_tools": ["ops_logs_search", "ops_metrics_query"],
+        },
+        {
+            "id": "multi:8",
+            "query": "把这段会议录音转成文字，并提交摄取到知识库文档集合",
+            "entity": "音频与知识库",
+            "action": "any",
+            "tenant_id": "t_demo",
+            "roles": ["common", "editor"],
+            "expected_tools": ["media_audio_transcribe", "knowledge_document_ingest"],
+        },
+    ]
+
+
+def build_category_robustness_cases(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """category 鲁棒性与混淆域纠偏子集（覆盖 10 能力域 + 跨域易混工具对）。"""
+    by_name = {t["tool_name"]: t for t in tools}
+    selected_names = [
+        "web_search",
+        "web_page_fetch",
+        "files_search",
+        "files_read_text",
+        "code_search",
+        "code_pull_request_diff",
+        "database_table_schema",
+        "knowledge_search",
+        "knowledge_document_get",
+        "collaboration_email_draft",
+        "calendar_freebusy_get",
+        "media_image_ocr",
+        "geo_route_driving",
+        "ops_logs_search",
+    ]
+    cases = []
+    for name in selected_names:
+        t = by_name[name]
+        zh_entity, _ = _resolve_eval_entity(t)
+        cases.append({
+            "id": f"cat_robust:{name}",
+            "query": t["eval_queries"][0],
+            "entity": zh_entity,
+            "action": t["action"],
+            "tenant_id": "t_demo",
+            "roles": [t["roles"][0]],
+            "expected_tools": [name],
+            "correct_category": t["domain"],
+            "alias_category": _DOMAIN_TYPO_OR_CN_ALIAS[t["domain"]],
+            "wrong_neighbor_category": _DOMAIN_WRONG_NEIGHBOR[t["domain"]],
+        })
     return cases
 
 
@@ -498,8 +782,26 @@ def main() -> None:
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT_PATH.write_text(json.dumps(tools, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     cases = build_eval_cases(tools)
-    EVAL_PATH.write_text(json.dumps({"dataset_version": DATASET_VERSION, "cases": cases}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"[OK] {len(tools)} 工具 | 10 能力域 | 20 模拟来源 | {len(CONFUSION_PAIRS)} 组易混淆对 | {len(cases)} 检索用例")
+    multi_cases = build_multi_intent_cases()
+    cat_cases = build_category_robustness_cases(tools)
+    EVAL_PATH.write_text(
+        json.dumps(
+            {
+                "dataset_version": DATASET_VERSION,
+                "cases": cases,
+                "multi_intent_cases": multi_cases,
+                "category_robustness_cases": cat_cases,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    print(
+        f"[OK] {len(tools)} 工具 | 10 能力域 | 20 模拟来源 | {len(CONFUSION_PAIRS)} 组易混淆对 | "
+        f"{len(cases)} 主评测用例 | {len(multi_cases)} 多意图用例 | {len(cat_cases)} category 鲁棒性用例"
+    )
     print(dict(Counter(t["domain"] for t in tools)))
 
 

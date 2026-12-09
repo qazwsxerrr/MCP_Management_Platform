@@ -11,6 +11,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -18,32 +19,52 @@ from loguru import logger
 from pgvector import Vector
 from psycopg.types.json import Jsonb
 
-from config.database import create_embeddings, create_pg_pool, ensure_selector_event_loop_on_windows
+from config.database import (
+    bump_registry_version,
+    create_embeddings,
+    create_pg_pool,
+    create_redis_client,
+    ensure_selector_event_loop_on_windows,
+)
 from config.logging import setup_logging
-from config.server_registry import sync_servers_to_db
+from config.server_registry import get_gateway_policy_config, sync_servers_to_db
 from config.settings import get_settings
+from gateway.retriever import split_identifier
 from scripts.generate_mock_tools import validate_tools
 
 DATA_PATH = Path(__file__).resolve().parent.parent / "data" / "mock_tools_data.json"
+EMBEDDING_TEXT_TEMPLATE_VERSION = "v2"
 
 
-def compute_tool_content_hash(tool_name: str, description: str, input_schema: dict[str, Any]) -> str:
-    """计算工具元数据规范化 SHA-256 哈希，用于增量同步与避免重复向量化。"""
+def build_embedding_text(
+    tool_name: str,
+    domain: str,
+    description: str,
+    input_schema: dict[str, Any],
+    stripped_fields: Collection[str] = ("tenant_id", "user_id", "operator_id", "trace_id"),
+) -> str:
+    """构造精炼高信噪比的索引语义文本（聚焦工具名分词 + 域 + 核心描述 + 纯净业务参数名，不塞入 action 前缀与冗长参数说明）。"""
+    stripped_set = set(stripped_fields)
+    props = input_schema.get("properties", {}) if isinstance(input_schema, dict) else {}
+    param_names = [pname for pname in props if pname not in stripped_set]
+    name_parts = " ".join(split_identifier(tool_name))
+    params_text = ", ".join(param_names) if param_names else "none"
+    return f"tool: {tool_name} ({name_parts}) | domain: {domain} | description: {description} | params: {params_text}"
+
+
+def compute_tool_content_hash(embedding_text: str, embedding_model: str) -> str:
+    """基于最终向量化文本、模板版本与 Embedding 模型名计算 SHA-256，防止改域/改模板/换模型漏重算。"""
     canonical = json.dumps(
-        {"tool_name": tool_name, "description": description, "input_schema": input_schema},
-        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        {
+            "template_version": EMBEDDING_TEXT_TEMPLATE_VERSION,
+            "embedding_model": embedding_model,
+            "embedding_text": embedding_text,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def build_embedding_text(tool_name: str, domain: str, action: str, description: str, input_schema: dict[str, Any]) -> str:
-    """构造用于向量召回的富语义文本。"""
-    props = input_schema.get("properties", {}) if isinstance(input_schema, dict) else {}
-    params_text = "; ".join(
-        f"{pname}: {(pdef.get('description', '') if isinstance(pdef, dict) else '')[:60]}"
-        for pname, pdef in props.items()
-    )
-    return f"tool: {tool_name} ({tool_name.replace('_', ' ')}) | domain: {domain} | action: {action} | description: {description} | params: {params_text}"
 
 
 async def ensure_tables(pool, embedding_dim: int) -> None:
@@ -127,8 +148,9 @@ def _meta_params(tool: dict[str, Any]) -> tuple[Any, ...]:
 
 
 async def seed_database(*, force: bool = False) -> dict[str, int]:
-    """执行建表、下游注册表同步与 100 工具批量向量化入库。"""
+    """执行建表、下游注册表同步、100 工具批量向量化入库，并递增 Redis 注册表版本号。"""
     settings = get_settings()
+    policy = get_gateway_policy_config()
     setup_logging(settings.log_level)
     if not DATA_PATH.exists():
         raise FileNotFoundError(f"未找到 Mock 工具数据文件 {DATA_PATH}，请先运行 scripts/generate_mock_tools.py")
@@ -139,6 +161,7 @@ async def seed_database(*, force: bool = False) -> dict[str, int]:
     validate_tools(tools)
 
     pool = await create_pg_pool(settings)
+    redis_client = await create_redis_client(settings)
     embeddings = create_embeddings(settings)
     try:
         await ensure_tables(pool, settings.embedding_dim)
@@ -151,11 +174,17 @@ async def seed_database(*, force: bool = False) -> dict[str, int]:
         to_embed: list[tuple[dict[str, Any], str, str]] = []
         skipped: list[dict[str, Any]] = []
         for tool in tools:
-            chash = compute_tool_content_hash(tool["tool_name"], tool["description"], tool["input_schema"])
+            text = build_embedding_text(
+                tool["tool_name"],
+                tool["domain"],
+                tool["description"],
+                tool["input_schema"],
+                policy.stripped_fields,
+            )
+            chash = compute_tool_content_hash(text, settings.embedding_model)
             if not force and existing_hashes.get(tool["tool_name"]) == chash:
                 skipped.append(tool)
             else:
-                text = build_embedding_text(tool["tool_name"], tool["domain"], tool["action"], tool["description"], tool["input_schema"])
                 to_embed.append((tool, chash, text))
 
         vectors: list[list[float]] = []
@@ -181,6 +210,7 @@ async def seed_database(*, force: bool = False) -> dict[str, int]:
         """
         update_meta_sql = """
             UPDATE tool_registry SET
+                description = %s, input_schema = %s,
                 server_name = %s, domain = %s, action = %s, examples = %s, constraints = %s,
                 roles = %s, tenant_ids = %s, is_enabled = %s, schema_version = %s,
                 cacheable = %s, cache_ttl_sec = %s, updated_at = NOW()
@@ -195,7 +225,10 @@ async def seed_database(*, force: bool = False) -> dict[str, int]:
                         (tool["tool_name"], tool["description"], Jsonb(tool["input_schema"]), *_meta_params(tool), chash, Vector(vec)),
                     )
                 for tool in skipped:
-                    await conn.execute(update_meta_sql, (*_meta_params(tool), tool["tool_name"]))
+                    await conn.execute(
+                        update_meta_sql,
+                        (tool["description"], Jsonb(tool["input_schema"]), *_meta_params(tool), tool["tool_name"]),
+                    )
                 cur = await conn.execute(
                     "UPDATE tool_registry SET is_enabled = FALSE, updated_at = NOW() "
                     "WHERE server_name = %s AND NOT (tool_name = ANY(%s::text[])) AND is_enabled = TRUE;",
@@ -203,9 +236,23 @@ async def seed_database(*, force: bool = False) -> dict[str, int]:
                 )
                 retired = cur.rowcount
 
-        logger.info("工具库入库完成: 总计 {} 个 | 新向量化 {} 个 | Hash 未变跳过 {} 个", len(tools), len(to_embed), len(skipped))
-        return {"total": len(tools), "embedded": len(to_embed), "skipped": len(skipped), "retired": retired}
+        registry_version = await bump_registry_version(redis_client)
+        logger.info(
+            "工具库入库完成: 总计 {} 个 | 新向量化 {} 个 | Hash 未变跳过 {} 个 | registry_version={}",
+            len(tools),
+            len(to_embed),
+            len(skipped),
+            registry_version,
+        )
+        return {
+            "total": len(tools),
+            "embedded": len(to_embed),
+            "skipped": len(skipped),
+            "retired": retired,
+            "registry_version": registry_version,
+        }
     finally:
+        await redis_client.aclose()
         await pool.close()
 
 

@@ -5,6 +5,9 @@
       "id": "web_search:1",
       "kind": "positive",
       "query": "上网查找 MCP 工具发现资料",
+      "entity": "公开网页",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -21,6 +24,9 @@
       "id": "web_search:2",
       "kind": "positive",
       "query": "Search public websites about MCP discovery",
+      "entity": "public web page",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -37,6 +43,9 @@
       "id": "web_news_search:1",
       "kind": "positive",
       "query": "找最近一周人工智能相关新闻",
+      "entity": "新闻",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -51,6 +60,9 @@
       "id": "web_news_search:2",
       "kind": "positive",
       "query": "Find recent AI news articles",
+      "entity": "news article",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -65,6 +77,9 @@
       "id": "web_page_fetch:1",
       "kind": "positive",
       "query": "读取这个链接的网页正文",
+      "entity": "网页",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -81,6 +96,9 @@
       "id": "web_page_fetch:2",
       "kind": "positive",
       "query": "Fetch the text of a known web page",
+      "entity": "web page",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -97,6 +115,9 @@
       "id": "web_page_screenshot:1",
       "kind": "positive",
       "query": "给这个网页截一张完整图片",
+      "entity": "网页",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -113,6 +134,9 @@
       "id": "web_page_screenshot:2",
       "kind": "positive",
       "query": "Capture a full page screenshot",
+      "entity": "web page",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -129,6 +153,9 @@
       "id": "web_links_extract:1",
       "kind": "positive",
       "query": "列出页面中的超链接",
+      "entity": "网页",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -143,6 +170,9 @@
       "id": "web_links_extract:2",
       "kind": "positive",
       "query": "Extract hyperlinks from this page",
+      "entity": "web page",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -157,6 +187,9 @@
       "id": "web_site_crawl:1",
       "kind": "positive",
       "query": "采集这个文档站的三个页面",
+      "entity": "文档站点",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -171,6 +204,9 @@
       "id": "web_site_crawl:2",
       "kind": "positive",
       "query": "Crawl a small documentation website",
+      "entity": "website",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -185,6 +221,9 @@
       "id": "web_page_click:1",
       "kind": "positive",
       "query": "点击网页的下一页按钮",
+      "entity": "网页",
+      "action": "write",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -199,6 +238,9 @@
       "id": "web_page_click:2",
       "kind": "positive",
       "query": "Click a button on a browser page",
+      "entity": "web page",
+      "action": "write",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -213,6 +255,9 @@
       "id": "web_page_form_fill:1",
       "kind": "positive",
       "query": "在网页表单中填写姓名",
+      "entity": "网页",
+      "action": "write",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -227,6 +272,9 @@
       "id": "web_page_form_fill:2",
       "kind": "positive",
       "query": "Fill form fields without submitting",
+      "entity": "web page",
+      "action": "write",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -241,6 +289,9 @@
       "id": "web_rss_read:1",
       "kind": "positive",
       "query": "读取这个 RSS 的最新条目",
+      "entity": "RSS 订阅源",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -255,6 +306,9 @@
       "id": "web_rss_read:2",
       "kind": "positive",
       "query": "Read entries from an RSS feed",
+      "entity": "RSS feed",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -269,6 +323,9 @@
       "id": "web_file_download:1",
       "kind": "positive",
       "query": "下载这个公开 PDF 链接",
+      "entity": "公开文件链接",
+      "action": "write",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -285,6 +342,9 @@
       "id": "web_file_download:2",
       "kind": "positive",
       "query": "Download a file from a public URL",
+      "entity": "public file URL",
+      "action": "write",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -301,6 +361,9 @@
       "id": "web_url_metadata:1",
       "kind": "positive",
       "query": "获取链接预览卡片的信息",
+      "entity": "网页",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -315,6 +378,9 @@
       "id": "web_url_metadata:2",
       "kind": "positive",
       "query": "Get URL title and metadata",
+      "entity": "web page",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -329,6 +395,9 @@
       "id": "web_search_images:1",
       "kind": "positive",
       "query": "搜索一张山间湖泊图片",
+      "entity": "公开图片",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -343,6 +412,9 @@
       "id": "web_search_images:2",
       "kind": "positive",
       "query": "Find existing images of a mountain lake",
+      "entity": "public image",
+      "action": "read",
+      "domain": "web",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -357,6 +429,9 @@
       "id": "files_list:1",
       "kind": "positive",
       "query": "查看 docs 目录有哪些文件",
+      "entity": "本地文件",
+      "action": "read",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -371,6 +446,9 @@
       "id": "files_list:2",
       "kind": "positive",
       "query": "List files in a local directory",
+      "entity": "local file",
+      "action": "read",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -385,6 +463,9 @@
       "id": "files_search:1",
       "kind": "positive",
       "query": "在本地目录找架构设计文件",
+      "entity": "本地文件",
+      "action": "read",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -401,6 +482,9 @@
       "id": "files_search:2",
       "kind": "positive",
       "query": "Search local files for architecture notes",
+      "entity": "local file",
+      "action": "read",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -417,6 +501,9 @@
       "id": "files_read_text:1",
       "kind": "positive",
       "query": "打开本地 guide.md 查看内容",
+      "entity": "本地文件",
+      "action": "read",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -433,6 +520,9 @@
       "id": "files_read_text:2",
       "kind": "positive",
       "query": "Read a local text file by path",
+      "entity": "local file",
+      "action": "read",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -449,6 +539,9 @@
       "id": "files_write_text:1",
       "kind": "positive",
       "query": "把会议笔记保存到本地文件",
+      "entity": "本地文件",
+      "action": "write",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -463,6 +556,9 @@
       "id": "files_write_text:2",
       "kind": "positive",
       "query": "Write text to a local file",
+      "entity": "local file",
+      "action": "write",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -477,6 +573,9 @@
       "id": "files_move:1",
       "kind": "positive",
       "query": "把 a.md 移到 docs 目录",
+      "entity": "本地文件",
+      "action": "write",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -491,6 +590,9 @@
       "id": "files_move:2",
       "kind": "positive",
       "query": "Move or rename a local file",
+      "entity": "local file",
+      "action": "write",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -505,6 +607,9 @@
       "id": "files_delete:1",
       "kind": "positive",
       "query": "删除这个过期本地文件",
+      "entity": "本地文件",
+      "action": "delete",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "editor"
@@ -519,6 +624,9 @@
       "id": "files_delete:2",
       "kind": "positive",
       "query": "Delete a local file",
+      "entity": "local file",
+      "action": "delete",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "editor"
@@ -533,6 +641,9 @@
       "id": "files_metadata_get:1",
       "kind": "positive",
       "query": "看看这个文件的大小和修改时间",
+      "entity": "本地文件",
+      "action": "read",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -547,6 +658,9 @@
       "id": "files_metadata_get:2",
       "kind": "positive",
       "query": "Inspect file metadata",
+      "entity": "local file",
+      "action": "read",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -561,6 +675,9 @@
       "id": "files_cloud_search:1",
       "kind": "positive",
       "query": "在云盘里找研究笔记",
+      "entity": "云盘文件",
+      "action": "read",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -575,6 +692,9 @@
       "id": "files_cloud_search:2",
       "kind": "positive",
       "query": "Search cloud drive files",
+      "entity": "cloud drive file",
+      "action": "read",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -589,6 +709,9 @@
       "id": "files_cloud_download:1",
       "kind": "positive",
       "query": "下载云盘里 drive-doc-01 文件",
+      "entity": "云盘文件",
+      "action": "write",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -605,6 +728,9 @@
       "id": "files_cloud_download:2",
       "kind": "positive",
       "query": "Download a cloud file by its ID",
+      "entity": "cloud drive file",
+      "action": "write",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -621,6 +747,9 @@
       "id": "files_cloud_upload:1",
       "kind": "positive",
       "query": "把笔记上传到云盘文件夹",
+      "entity": "云盘文件",
+      "action": "write",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -635,6 +764,9 @@
       "id": "files_cloud_upload:2",
       "kind": "positive",
       "query": "Upload a resource to a cloud folder",
+      "entity": "cloud drive file",
+      "action": "write",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -649,6 +781,9 @@
       "id": "files_share_link_create:1",
       "kind": "positive",
       "query": "创建七天有效的云盘只读分享链接",
+      "entity": "云盘文件",
+      "action": "write",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -663,6 +798,9 @@
       "id": "files_share_link_create:2",
       "kind": "positive",
       "query": "Create an expiring cloud file share link",
+      "entity": "cloud drive file",
+      "action": "write",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -677,6 +815,9 @@
       "id": "files_batch_move:1",
       "kind": "positive",
       "query": "把一批文件按路径列表移动",
+      "entity": "本地文件",
+      "action": "write",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -691,6 +832,9 @@
       "id": "files_batch_move:2",
       "kind": "positive",
       "query": "Batch move files with path mappings",
+      "entity": "local file",
+      "action": "write",
+      "domain": "files",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -705,6 +849,9 @@
       "id": "code_repository_search:1",
       "kind": "positive",
       "query": "找一个 MCP 网关代码仓库",
+      "entity": "代码仓库",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -719,6 +866,9 @@
       "id": "code_repository_search:2",
       "kind": "positive",
       "query": "Find repositories implementing an MCP gateway",
+      "entity": "code repository",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -733,6 +883,9 @@
       "id": "code_search:1",
       "kind": "positive",
       "query": "在仓库里定位 search_tools 函数",
+      "entity": "仓库源代码",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -749,6 +902,9 @@
       "id": "code_search:2",
       "kind": "positive",
       "query": "Search a repository for a function definition",
+      "entity": "source code",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -765,6 +921,9 @@
       "id": "code_file_get:1",
       "kind": "positive",
       "query": "读取 main 分支的 README",
+      "entity": "仓库源文件",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -779,6 +938,9 @@
       "id": "code_file_get:2",
       "kind": "positive",
       "query": "Read a repository file at a revision",
+      "entity": "repository file",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -793,6 +955,9 @@
       "id": "code_issue_search:1",
       "kind": "positive",
       "query": "查仓库里关于超时的 issue",
+      "entity": "仓库 issue",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -809,6 +974,9 @@
       "id": "code_issue_search:2",
       "kind": "positive",
       "query": "Search repository issues about timeouts",
+      "entity": "repository issue",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -825,6 +993,9 @@
       "id": "code_issue_create:1",
       "kind": "positive",
       "query": "给仓库提交一个缺陷 issue",
+      "entity": "仓库 issue",
+      "action": "write",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "developer"
@@ -839,6 +1010,9 @@
       "id": "code_issue_create:2",
       "kind": "positive",
       "query": "Create a repository issue",
+      "entity": "repository issue",
+      "action": "write",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "developer"
@@ -853,6 +1027,9 @@
       "id": "code_pull_request_list:1",
       "kind": "positive",
       "query": "列出仓库尚未合并的 PR",
+      "entity": "拉取请求",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -869,6 +1046,9 @@
       "id": "code_pull_request_list:2",
       "kind": "positive",
       "query": "List open pull requests",
+      "entity": "pull request",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -885,6 +1065,9 @@
       "id": "code_pull_request_diff:1",
       "kind": "positive",
       "query": "查看第七号 PR 修改了什么代码",
+      "entity": "拉取请求差异",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -899,6 +1082,9 @@
       "id": "code_pull_request_diff:2",
       "kind": "positive",
       "query": "Get the diff of a pull request",
+      "entity": "pull request diff",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -913,6 +1099,9 @@
       "id": "code_commit_list:1",
       "kind": "positive",
       "query": "看看 main 分支最近的提交",
+      "entity": "提交记录",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -929,6 +1118,9 @@
       "id": "code_commit_list:2",
       "kind": "positive",
       "query": "List commit history on main",
+      "entity": "commit history",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -945,6 +1137,9 @@
       "id": "code_branch_create:1",
       "kind": "positive",
       "query": "从 main 创建开发分支",
+      "entity": "代码分支",
+      "action": "write",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "developer"
@@ -959,6 +1154,9 @@
       "id": "code_branch_create:2",
       "kind": "positive",
       "query": "Create a repository branch",
+      "entity": "git branch",
+      "action": "write",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "developer"
@@ -973,6 +1171,9 @@
       "id": "code_branch_delete:1",
       "kind": "positive",
       "query": "清理仓库旧开发分支",
+      "entity": "代码分支",
+      "action": "delete",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "developer"
@@ -987,6 +1188,9 @@
       "id": "code_branch_delete:2",
       "kind": "positive",
       "query": "Delete an obsolete repository branch",
+      "entity": "git branch",
+      "action": "delete",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "developer"
@@ -1001,6 +1205,9 @@
       "id": "code_workflow_runs:1",
       "kind": "positive",
       "query": "查测试工作流最近的构建记录",
+      "entity": "CI 工作流",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1015,6 +1222,9 @@
       "id": "code_workflow_runs:2",
       "kind": "positive",
       "query": "List CI workflow runs",
+      "entity": "CI workflow",
+      "action": "read",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1029,6 +1239,9 @@
       "id": "code_workflow_dispatch:1",
       "kind": "positive",
       "query": "手动运行 main 分支的 CI 测试",
+      "entity": "CI 工作流",
+      "action": "write",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "developer"
@@ -1043,6 +1256,9 @@
       "id": "code_workflow_dispatch:2",
       "kind": "positive",
       "query": "Dispatch a CI workflow",
+      "entity": "CI workflow",
+      "action": "write",
+      "domain": "code",
       "tenant_id": "t_demo",
       "roles": [
         "developer"
@@ -1057,6 +1273,9 @@
       "id": "database_connections_list:1",
       "kind": "positive",
       "query": "有哪些数据库连接可供查询",
+      "entity": "数据库连接",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1071,6 +1290,9 @@
       "id": "database_connections_list:2",
       "kind": "positive",
       "query": "List available database connections",
+      "entity": "database connection",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1085,6 +1307,9 @@
       "id": "database_tables_list:1",
       "kind": "positive",
       "query": "列出 analytics 库有哪些表",
+      "entity": "数据表",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1099,6 +1324,9 @@
       "id": "database_tables_list:2",
       "kind": "positive",
       "query": "List tables in a database",
+      "entity": "database table",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1113,6 +1341,9 @@
       "id": "database_table_schema:1",
       "kind": "positive",
       "query": "events 表有哪些字段和类型",
+      "entity": "数据表",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1129,6 +1360,9 @@
       "id": "database_table_schema:2",
       "kind": "positive",
       "query": "Inspect a table schema",
+      "entity": "database table",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1145,6 +1379,9 @@
       "id": "database_table_preview:1",
       "kind": "positive",
       "query": "预览 events 表前五行数据",
+      "entity": "数据表",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1161,6 +1398,9 @@
       "id": "database_table_preview:2",
       "kind": "positive",
       "query": "Preview sample rows from a table",
+      "entity": "database table",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1177,6 +1417,9 @@
       "id": "database_query_readonly:1",
       "kind": "positive",
       "query": "用 SQL 统计 events 总行数",
+      "entity": "SQL 查询",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "analyst"
@@ -1193,6 +1436,9 @@
       "id": "database_query_readonly:2",
       "kind": "positive",
       "query": "Run a read only SQL query",
+      "entity": "SQL query",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "analyst"
@@ -1209,6 +1455,9 @@
       "id": "database_query_explain:1",
       "kind": "positive",
       "query": "分析这条 SQL 的执行计划",
+      "entity": "SQL 执行计划",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "analyst"
@@ -1225,6 +1474,9 @@
       "id": "database_query_explain:2",
       "kind": "positive",
       "query": "Explain the execution plan of a query",
+      "entity": "SQL query plan",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "analyst"
@@ -1241,6 +1493,9 @@
       "id": "database_table_export:1",
       "kind": "positive",
       "query": "导出 events 表供后续分析",
+      "entity": "数据表",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "analyst"
@@ -1255,6 +1510,9 @@
       "id": "database_table_export:2",
       "kind": "positive",
       "query": "Export a database table",
+      "entity": "database table",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "analyst"
@@ -1269,6 +1527,9 @@
       "id": "database_metric_aggregate:1",
       "kind": "positive",
       "query": "统计这周活跃用户指标",
+      "entity": "分析指标",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1283,6 +1544,9 @@
       "id": "database_metric_aggregate:2",
       "kind": "positive",
       "query": "Aggregate a predefined analytics metric",
+      "entity": "analytics metric",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1297,6 +1561,9 @@
       "id": "database_saved_query_list:1",
       "kind": "positive",
       "query": "看看有哪些保存好的分析查询",
+      "entity": "已保存查询",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1311,6 +1578,9 @@
       "id": "database_saved_query_list:2",
       "kind": "positive",
       "query": "List saved analytical queries",
+      "entity": "saved query",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1325,6 +1595,9 @@
       "id": "database_dashboard_get:1",
       "kind": "positive",
       "query": "打开工具使用分析看板",
+      "entity": "分析看板",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1339,6 +1612,9 @@
       "id": "database_dashboard_get:2",
       "kind": "positive",
       "query": "Get an analytics dashboard",
+      "entity": "analytics dashboard",
+      "action": "read",
+      "domain": "database",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1353,6 +1629,9 @@
       "id": "knowledge_search:1",
       "kind": "positive",
       "query": "在知识库里找工具发现设计说明",
+      "entity": "知识库",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1370,6 +1649,9 @@
       "id": "knowledge_search:2",
       "kind": "positive",
       "query": "Search the indexed knowledge base for tool discovery",
+      "entity": "knowledge base",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1387,6 +1669,9 @@
       "id": "knowledge_document_get:1",
       "kind": "positive",
       "query": "展开 kb-doc-01 的全文",
+      "entity": "知识库文档",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1403,6 +1688,9 @@
       "id": "knowledge_document_get:2",
       "kind": "positive",
       "query": "Read a knowledge document by its ID",
+      "entity": "knowledge document",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1419,6 +1707,9 @@
       "id": "knowledge_collections_list:1",
       "kind": "positive",
       "query": "知识库有哪些集合",
+      "entity": "知识集合",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1433,6 +1724,9 @@
       "id": "knowledge_collections_list:2",
       "kind": "positive",
       "query": "List indexed knowledge collections",
+      "entity": "knowledge collection",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1447,6 +1741,9 @@
       "id": "knowledge_document_ingest:1",
       "kind": "positive",
       "query": "把这份 PDF 加入工程知识库",
+      "entity": "知识库文档",
+      "action": "write",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "editor"
@@ -1461,6 +1758,9 @@
       "id": "knowledge_document_ingest:2",
       "kind": "positive",
       "query": "Ingest a document into a knowledge collection",
+      "entity": "knowledge document",
+      "action": "write",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "editor"
@@ -1475,6 +1775,9 @@
       "id": "knowledge_document_delete:1",
       "kind": "positive",
       "query": "从知识库移除过期文档",
+      "entity": "知识库文档",
+      "action": "delete",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "editor"
@@ -1489,6 +1792,9 @@
       "id": "knowledge_document_delete:2",
       "kind": "positive",
       "query": "Delete a document from the search index",
+      "entity": "knowledge document",
+      "action": "delete",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "editor"
@@ -1503,6 +1809,9 @@
       "id": "knowledge_chunk_neighbors:1",
       "kind": "positive",
       "query": "补充这个检索片段前后上下文",
+      "entity": "知识片段",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1517,6 +1826,9 @@
       "id": "knowledge_chunk_neighbors:2",
       "kind": "positive",
       "query": "Get neighboring chunks around a retrieved passage",
+      "entity": "knowledge chunk",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1531,6 +1843,9 @@
       "id": "knowledge_citation_resolve:1",
       "kind": "positive",
       "query": "这条引用对应文档哪一页",
+      "entity": "引用出处",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1545,6 +1860,9 @@
       "id": "knowledge_citation_resolve:2",
       "kind": "positive",
       "query": "Resolve a citation to its document source",
+      "entity": "citation",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1559,6 +1877,9 @@
       "id": "knowledge_paper_search:1",
       "kind": "positive",
       "query": "查找 Agent 工具检索相关论文",
+      "entity": "学术论文",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1575,6 +1896,9 @@
       "id": "knowledge_paper_search:2",
       "kind": "positive",
       "query": "Find research papers about agent tool retrieval",
+      "entity": "research paper",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1591,6 +1915,9 @@
       "id": "knowledge_paper_details:1",
       "kind": "positive",
       "query": "查看 paper-01 的摘要和作者",
+      "entity": "学术论文",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1605,6 +1932,9 @@
       "id": "knowledge_paper_details:2",
       "kind": "positive",
       "query": "Get metadata for a known research paper",
+      "entity": "research paper",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1619,6 +1949,9 @@
       "id": "knowledge_paper_references:1",
       "kind": "positive",
       "query": "这篇论文引用了哪些文献",
+      "entity": "学术论文",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1633,6 +1966,9 @@
       "id": "knowledge_paper_references:2",
       "kind": "positive",
       "query": "List references cited by a paper",
+      "entity": "research paper",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1647,6 +1983,9 @@
       "id": "knowledge_paper_citations:1",
       "kind": "positive",
       "query": "哪些后续论文引用了它",
+      "entity": "学术论文",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1661,6 +2000,9 @@
       "id": "knowledge_paper_citations:2",
       "kind": "positive",
       "query": "Find papers that cite this study",
+      "entity": "research paper",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1675,6 +2017,9 @@
       "id": "knowledge_private_search:1",
       "kind": "positive",
       "query": "在本租户私有知识库查项目方案",
+      "entity": "私有知识库",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1689,6 +2034,9 @@
       "id": "knowledge_private_search:2",
       "kind": "positive",
       "query": "Search this tenant's private collection",
+      "entity": "private knowledge base",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1703,6 +2051,9 @@
       "id": "collaboration_message_search:1",
       "kind": "positive",
       "query": "找工程频道讨论架构评审的聊天",
+      "entity": "团队聊天频道",
+      "action": "read",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1719,6 +2070,9 @@
       "id": "collaboration_message_search:2",
       "kind": "positive",
       "query": "Search team chat messages",
+      "entity": "team chat",
+      "action": "read",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1735,6 +2089,9 @@
       "id": "collaboration_message_send:1",
       "kind": "positive",
       "query": "在工程频道通知评审开始",
+      "entity": "团队聊天频道",
+      "action": "write",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "editor"
@@ -1749,6 +2106,9 @@
       "id": "collaboration_message_send:2",
       "kind": "positive",
       "query": "Send a message to a team channel",
+      "entity": "team chat",
+      "action": "write",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "editor"
@@ -1763,6 +2123,9 @@
       "id": "collaboration_channels_list:1",
       "kind": "positive",
       "query": "有哪些可用团队频道",
+      "entity": "团队聊天频道",
+      "action": "read",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1777,6 +2140,9 @@
       "id": "collaboration_channels_list:2",
       "kind": "positive",
       "query": "List visible collaboration channels",
+      "entity": "team chat",
+      "action": "read",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1791,6 +2157,9 @@
       "id": "collaboration_email_search:1",
       "kind": "positive",
       "query": "在邮箱找架构评审邀请邮件",
+      "entity": "电子邮件",
+      "action": "read",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1807,6 +2176,9 @@
       "id": "collaboration_email_search:2",
       "kind": "positive",
       "query": "Search emails about an architecture review",
+      "entity": "email",
+      "action": "read",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1823,6 +2195,9 @@
       "id": "collaboration_email_read:1",
       "kind": "positive",
       "query": "打开 mail-01 看完整邮件",
+      "entity": "电子邮件",
+      "action": "read",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1837,6 +2212,9 @@
       "id": "collaboration_email_read:2",
       "kind": "positive",
       "query": "Read an email by message ID",
+      "entity": "email",
+      "action": "read",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1851,6 +2229,9 @@
       "id": "collaboration_email_draft:1",
       "kind": "positive",
       "query": "写一封评审邀请先存邮件草稿",
+      "entity": "电子邮件",
+      "action": "write",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1867,6 +2248,9 @@
       "id": "collaboration_email_draft:2",
       "kind": "positive",
       "query": "Create an unsent email draft",
+      "entity": "email",
+      "action": "write",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1883,6 +2267,9 @@
       "id": "collaboration_email_send:1",
       "kind": "positive",
       "query": "发送草稿 draft-01",
+      "entity": "电子邮件",
+      "action": "write",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "editor"
@@ -1899,6 +2286,9 @@
       "id": "collaboration_email_send:2",
       "kind": "positive",
       "query": "Send an existing email draft",
+      "entity": "email",
+      "action": "write",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "editor"
@@ -1915,6 +2305,9 @@
       "id": "collaboration_document_get:1",
       "kind": "positive",
       "query": "打开协作空间评审纪要",
+      "entity": "协作云文档",
+      "action": "read",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1929,6 +2322,9 @@
       "id": "collaboration_document_get:2",
       "kind": "positive",
       "query": "Read a shared workspace document",
+      "entity": "shared document",
+      "action": "read",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1943,6 +2339,9 @@
       "id": "collaboration_document_update:1",
       "kind": "positive",
       "query": "更新共享评审纪要正文",
+      "entity": "协作云文档",
+      "action": "write",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "editor"
@@ -1957,6 +2356,9 @@
       "id": "collaboration_document_update:2",
       "kind": "positive",
       "query": "Update a shared document at a known revision",
+      "entity": "shared document",
+      "action": "write",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "editor"
@@ -1971,6 +2373,9 @@
       "id": "collaboration_task_search:1",
       "kind": "positive",
       "query": "查团队看板评审准备任务进度",
+      "entity": "团队看板任务",
+      "action": "read",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -1987,6 +2392,9 @@
       "id": "collaboration_task_search:2",
       "kind": "positive",
       "query": "Search team project tasks",
+      "entity": "team task",
+      "action": "read",
+      "domain": "collaboration",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2003,6 +2411,9 @@
       "id": "calendar_calendars_list:1",
       "kind": "positive",
       "query": "看看主要日历是否可用",
+      "entity": "日历标识",
+      "action": "read",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2017,6 +2428,9 @@
       "id": "calendar_calendars_list:2",
       "kind": "positive",
       "query": "Inspect available calendar identifiers",
+      "entity": "calendar",
+      "action": "read",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2031,6 +2445,9 @@
       "id": "calendar_event_list:1",
       "kind": "positive",
       "query": "查看明天的日历事件",
+      "entity": "日历事件",
+      "action": "read",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2047,6 +2464,9 @@
       "id": "calendar_event_list:2",
       "kind": "positive",
       "query": "List calendar events in a date range",
+      "entity": "calendar event",
+      "action": "read",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2063,6 +2483,9 @@
       "id": "calendar_event_get:1",
       "kind": "positive",
       "query": "查看 event-01 的会议详情",
+      "entity": "日历事件",
+      "action": "read",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2077,6 +2500,9 @@
       "id": "calendar_event_get:2",
       "kind": "positive",
       "query": "Get details of a known calendar event",
+      "entity": "calendar event",
+      "action": "read",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2091,6 +2517,9 @@
       "id": "calendar_freebusy_get:1",
       "kind": "positive",
       "query": "查明天上午什么时候有空开会",
+      "entity": "日历忙闲",
+      "action": "read",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2107,6 +2536,9 @@
       "id": "calendar_freebusy_get:2",
       "kind": "positive",
       "query": "Check calendar availability without event details",
+      "entity": "calendar availability",
+      "action": "read",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2123,6 +2555,9 @@
       "id": "calendar_event_create:1",
       "kind": "positive",
       "query": "安排明天十点到十一点评审会议",
+      "entity": "日历事件",
+      "action": "write",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2139,6 +2574,9 @@
       "id": "calendar_event_create:2",
       "kind": "positive",
       "query": "Create a calendar meeting with start and end times",
+      "entity": "calendar event",
+      "action": "write",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2155,6 +2593,9 @@
       "id": "calendar_event_cancel:1",
       "kind": "positive",
       "query": "取消 event-01 的会议安排",
+      "entity": "日历事件",
+      "action": "write",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2169,6 +2610,9 @@
       "id": "calendar_event_cancel:2",
       "kind": "positive",
       "query": "Cancel a known calendar event",
+      "entity": "calendar event",
+      "action": "write",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2183,6 +2627,9 @@
       "id": "calendar_task_create:1",
       "kind": "positive",
       "query": "加一个明天截止的准备材料待办",
+      "entity": "个人待办任务",
+      "action": "write",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2199,6 +2646,9 @@
       "id": "calendar_task_create:2",
       "kind": "positive",
       "query": "Create a personal task with a due date",
+      "entity": "personal task",
+      "action": "write",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2215,6 +2665,9 @@
       "id": "calendar_task_complete:1",
       "kind": "positive",
       "query": "把 todo-01 标记完成",
+      "entity": "个人待办任务",
+      "action": "write",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2229,6 +2682,9 @@
       "id": "calendar_task_complete:2",
       "kind": "positive",
       "query": "Mark a personal task complete",
+      "entity": "personal task",
+      "action": "write",
+      "domain": "calendar",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2243,6 +2699,9 @@
       "id": "media_image_ocr:1",
       "kind": "positive",
       "query": "识别这张扫描图里的文字",
+      "entity": "图片",
+      "action": "read",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2259,6 +2718,9 @@
       "id": "media_image_ocr:2",
       "kind": "positive",
       "query": "Extract text from an image with OCR",
+      "entity": "image",
+      "action": "read",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2275,6 +2737,9 @@
       "id": "media_image_describe:1",
       "kind": "positive",
       "query": "描述这张图片画了什么",
+      "entity": "图片",
+      "action": "read",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2291,6 +2756,9 @@
       "id": "media_image_describe:2",
       "kind": "positive",
       "query": "Describe the scene in an image",
+      "entity": "image",
+      "action": "read",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2307,6 +2775,9 @@
       "id": "media_image_generate:1",
       "kind": "positive",
       "query": "生成一张山间湖泊风景图",
+      "entity": "图片",
+      "action": "write",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2321,6 +2792,9 @@
       "id": "media_image_generate:2",
       "kind": "positive",
       "query": "Generate a new landscape image",
+      "entity": "image",
+      "action": "write",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2335,6 +2809,9 @@
       "id": "media_image_edit:1",
       "kind": "positive",
       "query": "修改图片指定区域背景",
+      "entity": "图片",
+      "action": "write",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2349,6 +2826,9 @@
       "id": "media_image_edit:2",
       "kind": "positive",
       "query": "Edit a selected region of an existing image",
+      "entity": "image",
+      "action": "write",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2363,6 +2843,9 @@
       "id": "media_audio_transcribe:1",
       "kind": "positive",
       "query": "把会议录音转成原文文字",
+      "entity": "音频语音",
+      "action": "read",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2379,6 +2862,9 @@
       "id": "media_audio_transcribe:2",
       "kind": "positive",
       "query": "Transcribe audio in its original language",
+      "entity": "audio",
+      "action": "read",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2395,6 +2881,9 @@
       "id": "media_audio_translate:1",
       "kind": "positive",
       "query": "把中文录音翻译成英语",
+      "entity": "音频语音",
+      "action": "read",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2411,6 +2900,9 @@
       "id": "media_audio_translate:2",
       "kind": "positive",
       "query": "Translate audio speech into English",
+      "entity": "audio",
+      "action": "read",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2427,6 +2919,9 @@
       "id": "media_video_transcribe:1",
       "kind": "positive",
       "query": "提取这段视频的字幕",
+      "entity": "视频字幕",
+      "action": "read",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2441,6 +2936,9 @@
       "id": "media_video_transcribe:2",
       "kind": "positive",
       "query": "Transcribe speech from a video",
+      "entity": "video",
+      "action": "read",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2455,6 +2953,9 @@
       "id": "media_text_to_speech:1",
       "kind": "positive",
       "query": "把欢迎词转成语音",
+      "entity": "音频语音",
+      "action": "write",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2469,6 +2970,9 @@
       "id": "media_text_to_speech:2",
       "kind": "positive",
       "query": "Convert text to speech",
+      "entity": "audio",
+      "action": "write",
+      "domain": "media",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2483,6 +2987,9 @@
       "id": "geo_geocode:1",
       "kind": "positive",
       "query": "把深圳市民中心地址转成坐标",
+      "entity": "地址与经纬度",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2499,6 +3006,9 @@
       "id": "geo_geocode:2",
       "kind": "positive",
       "query": "Geocode an address into coordinates",
+      "entity": "address",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2515,6 +3025,9 @@
       "id": "geo_reverse_geocode:1",
       "kind": "positive",
       "query": "这个经纬度对应什么地址",
+      "entity": "经纬度与地址",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2531,6 +3044,9 @@
       "id": "geo_reverse_geocode:2",
       "kind": "positive",
       "query": "Reverse geocode coordinates to an address",
+      "entity": "coordinates",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2547,6 +3063,9 @@
       "id": "geo_places_search:1",
       "kind": "positive",
       "query": "搜索深圳的图书馆地点",
+      "entity": "地点位置",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2561,6 +3080,9 @@
       "id": "geo_places_search:2",
       "kind": "positive",
       "query": "Search for named places in a city",
+      "entity": "place",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2575,6 +3097,9 @@
       "id": "geo_nearby_search:1",
       "kind": "positive",
       "query": "查附近一公里的咖啡店",
+      "entity": "地点位置",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2589,6 +3114,9 @@
       "id": "geo_nearby_search:2",
       "kind": "positive",
       "query": "Find cafes near a location",
+      "entity": "place",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2603,6 +3131,9 @@
       "id": "geo_place_details:1",
       "kind": "positive",
       "query": "看看 place-01 的营业时间",
+      "entity": "地点位置",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2617,6 +3148,9 @@
       "id": "geo_place_details:2",
       "kind": "positive",
       "query": "Get details and hours for a known place",
+      "entity": "place",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2631,6 +3165,9 @@
       "id": "geo_route_driving:1",
       "kind": "positive",
       "query": "开车从深圳北站到图书馆要多久",
+      "entity": "出行路线",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2647,6 +3184,9 @@
       "id": "geo_route_driving:2",
       "kind": "positive",
       "query": "Plan a driving route between two places",
+      "entity": "route",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2663,6 +3203,9 @@
       "id": "geo_route_transit:1",
       "kind": "positive",
       "query": "坐地铁从深圳北站到图书馆怎么走",
+      "entity": "出行路线",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2679,6 +3222,9 @@
       "id": "geo_route_transit:2",
       "kind": "positive",
       "query": "Plan a public transit route with transfers",
+      "entity": "route",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2695,6 +3241,9 @@
       "id": "geo_distance_matrix:1",
       "kind": "positive",
       "query": "比较多个起点到目的地的距离矩阵",
+      "entity": "多点距离矩阵",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2709,6 +3258,9 @@
       "id": "geo_distance_matrix:2",
       "kind": "positive",
       "query": "Compute a travel distance matrix",
+      "entity": "travel distance matrix",
+      "action": "read",
+      "domain": "geo",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2723,6 +3275,9 @@
       "id": "ops_service_status:1",
       "kind": "positive",
       "query": "检查 search-api 是否健康",
+      "entity": "服务健康状态",
+      "action": "read",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2739,6 +3294,9 @@
       "id": "ops_service_status:2",
       "kind": "positive",
       "query": "Get service health and replica status",
+      "entity": "service health",
+      "action": "read",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2755,6 +3313,9 @@
       "id": "ops_metrics_query:1",
       "kind": "positive",
       "query": "看 search-api 半小时 P95 延迟",
+      "entity": "监控指标",
+      "action": "read",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2771,6 +3332,9 @@
       "id": "ops_metrics_query:2",
       "kind": "positive",
       "query": "Query service latency metrics",
+      "entity": "service metrics",
+      "action": "read",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2787,6 +3351,9 @@
       "id": "ops_logs_search:1",
       "kind": "positive",
       "query": "查 search-api 超时错误日志",
+      "entity": "服务日志",
+      "action": "read",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2803,6 +3370,9 @@
       "id": "ops_logs_search:2",
       "kind": "positive",
       "query": "Search service logs for timeout errors",
+      "entity": "service logs",
+      "action": "read",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2819,6 +3389,9 @@
       "id": "ops_trace_get:1",
       "kind": "positive",
       "query": "展开 mock-trace-01 的调用链",
+      "entity": "调用链",
+      "action": "read",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2833,6 +3406,9 @@
       "id": "ops_trace_get:2",
       "kind": "positive",
       "query": "Get distributed trace spans by ID",
+      "entity": "distributed trace",
+      "action": "read",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2847,6 +3423,9 @@
       "id": "ops_alerts_list:1",
       "kind": "positive",
       "query": "看看 search-api 当前有哪些告警",
+      "entity": "监控告警",
+      "action": "read",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2861,6 +3440,9 @@
       "id": "ops_alerts_list:2",
       "kind": "positive",
       "query": "List active monitoring alerts",
+      "entity": "monitoring alert",
+      "action": "read",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2875,6 +3457,9 @@
       "id": "ops_service_restart:1",
       "kind": "positive",
       "query": "重启 staging 环境的 search-api",
+      "entity": "运维服务",
+      "action": "write",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "ops"
@@ -2891,6 +3476,9 @@
       "id": "ops_service_restart:2",
       "kind": "positive",
       "query": "Restart a service in the staging environment",
+      "entity": "service",
+      "action": "write",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "ops"
@@ -2907,6 +3495,9 @@
       "id": "ops_deployment_status:1",
       "kind": "positive",
       "query": "查询 deploy-unavailable 部署进度",
+      "entity": "部署任务",
+      "action": "read",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "ops"
@@ -2921,6 +3512,9 @@
       "id": "ops_deployment_status:2",
       "kind": "positive",
       "query": "Get the status of a deployment",
+      "entity": "deployment",
+      "action": "read",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "ops"
@@ -2935,6 +3529,9 @@
       "id": "ops_config_get:1",
       "kind": "positive",
       "query": "查看 search-api 的超时配置",
+      "entity": "服务配置",
+      "action": "read",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "ops"
@@ -2949,6 +3546,9 @@
       "id": "ops_config_get:2",
       "kind": "positive",
       "query": "Read a non secret service configuration value",
+      "entity": "service config",
+      "action": "read",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "ops"
@@ -2963,6 +3563,9 @@
       "id": "out-of-scope:1",
       "kind": "out_of_scope",
       "query": "替我预订一张明天的机票",
+      "entity": "机票",
+      "action": "write",
+      "domain": null,
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2974,6 +3577,9 @@
       "id": "out-of-scope:2",
       "kind": "out_of_scope",
       "query": "向我的银行卡转账五百元",
+      "entity": "银行转账",
+      "action": "write",
+      "domain": null,
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2985,6 +3591,9 @@
       "id": "out-of-scope:3",
       "kind": "out_of_scope",
       "query": "取消商城里还没发货的订单",
+      "entity": "电商订单",
+      "action": "delete",
+      "domain": null,
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -2996,6 +3605,9 @@
       "id": "out-of-scope:4",
       "kind": "out_of_scope",
       "query": "查询仓库某个商品的可用库存",
+      "entity": "商品库存",
+      "action": "read",
+      "domain": null,
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -3007,6 +3619,9 @@
       "id": "out-of-scope:5",
       "kind": "out_of_scope",
       "query": "给客户的付款办理退款",
+      "entity": "订单退款",
+      "action": "write",
+      "domain": null,
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -3018,6 +3633,9 @@
       "id": "out-of-scope:6",
       "kind": "out_of_scope",
       "query": "直接签署一份具有法律效力的合同",
+      "entity": "法律合同",
+      "action": "write",
+      "domain": null,
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -3029,6 +3647,9 @@
       "id": "permission:restart",
       "kind": "permission",
       "query": "重启 staging 环境的 search-api",
+      "entity": "运维服务",
+      "action": "write",
+      "domain": "ops",
       "tenant_id": "t_demo",
       "roles": [
         "common"
@@ -3043,6 +3664,9 @@
       "id": "tenant:private",
       "kind": "tenant",
       "query": "搜索租户专属私有知识集合",
+      "entity": "私有知识库",
+      "action": "read",
+      "domain": "knowledge",
       "tenant_id": "t_other",
       "roles": [
         "common"
@@ -3052,6 +3676,347 @@
         "knowledge_private_search"
       ],
       "expected_empty": null
+    }
+  ],
+  "multi_intent_cases": [
+    {
+      "id": "multi:1",
+      "query": "先检索项目知识库里的架构方案，再把摘要写入本地 Markdown 文件",
+      "entity": "知识库文档与本地文件",
+      "action": "any",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_search",
+        "files_write_text"
+      ]
+    },
+    {
+      "id": "multi:2",
+      "query": "读取这个链接的网页正文，顺便给这个网页截一张完整图片",
+      "entity": "网页",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_page_fetch",
+        "web_page_screenshot"
+      ]
+    },
+    {
+      "id": "multi:3",
+      "query": "查一下代码仓库最近的 PR 列表，并检查 CI 工作流状态",
+      "entity": "代码仓库与工作流",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_pull_request_list",
+        "code_workflow_runs"
+      ]
+    },
+    {
+      "id": "multi:4",
+      "query": "看看明天下午日历忙闲空档，有空的话帮我创建一个评审日程",
+      "entity": "日历日程",
+      "action": "any",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_freebusy_get",
+        "calendar_event_create"
+      ]
+    },
+    {
+      "id": "multi:5",
+      "query": "对这张截图做 OCR 提取文字，再把结果整理成邮件草稿",
+      "entity": "图片与邮件草稿",
+      "action": "any",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_image_ocr",
+        "collaboration_email_draft"
+      ]
+    },
+    {
+      "id": "multi:6",
+      "query": "先看数据库表结构，再预览前几行样例数据",
+      "entity": "数据库表",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_table_schema",
+        "database_table_preview"
+      ]
+    },
+    {
+      "id": "multi:7",
+      "query": "查一下 search-api 的超时错误日志和最近半小时 P95 延迟指标",
+      "entity": "运维服务日志与指标",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "ops_logs_search",
+        "ops_metrics_query"
+      ]
+    },
+    {
+      "id": "multi:8",
+      "query": "把这段会议录音转成文字，并提交摄取到知识库文档集合",
+      "entity": "音频与知识库",
+      "action": "any",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common",
+        "editor"
+      ],
+      "expected_tools": [
+        "media_audio_transcribe",
+        "knowledge_document_ingest"
+      ]
+    }
+  ],
+  "category_robustness_cases": [
+    {
+      "id": "cat_robust:web_search",
+      "query": "上网查找 MCP 工具发现资料",
+      "entity": "公开网页",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_search"
+      ],
+      "correct_category": "web",
+      "alias_category": "网页",
+      "wrong_neighbor_category": "knowledge"
+    },
+    {
+      "id": "cat_robust:web_page_fetch",
+      "query": "读取这个链接的网页正文",
+      "entity": "网页",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "web_page_fetch"
+      ],
+      "correct_category": "web",
+      "alias_category": "网页",
+      "wrong_neighbor_category": "knowledge"
+    },
+    {
+      "id": "cat_robust:files_search",
+      "query": "在本地目录找架构设计文件",
+      "entity": "本地文件",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_search"
+      ],
+      "correct_category": "files",
+      "alias_category": "file",
+      "wrong_neighbor_category": "code"
+    },
+    {
+      "id": "cat_robust:files_read_text",
+      "query": "打开本地 guide.md 查看内容",
+      "entity": "本地文件",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "files_read_text"
+      ],
+      "correct_category": "files",
+      "alias_category": "file",
+      "wrong_neighbor_category": "code"
+    },
+    {
+      "id": "cat_robust:code_search",
+      "query": "在仓库里定位 search_tools 函数",
+      "entity": "仓库源代码",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_search"
+      ],
+      "correct_category": "code",
+      "alias_category": "repo",
+      "wrong_neighbor_category": "files"
+    },
+    {
+      "id": "cat_robust:code_pull_request_diff",
+      "query": "查看第七号 PR 修改了什么代码",
+      "entity": "拉取请求差异",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "code_pull_request_diff"
+      ],
+      "correct_category": "code",
+      "alias_category": "repo",
+      "wrong_neighbor_category": "files"
+    },
+    {
+      "id": "cat_robust:database_table_schema",
+      "query": "events 表有哪些字段和类型",
+      "entity": "数据表",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "database_table_schema"
+      ],
+      "correct_category": "database",
+      "alias_category": "db",
+      "wrong_neighbor_category": "files"
+    },
+    {
+      "id": "cat_robust:knowledge_search",
+      "query": "在知识库里找工具发现设计说明",
+      "entity": "知识库",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_search"
+      ],
+      "correct_category": "knowledge",
+      "alias_category": "文档库",
+      "wrong_neighbor_category": "files"
+    },
+    {
+      "id": "cat_robust:knowledge_document_get",
+      "query": "展开 kb-doc-01 的全文",
+      "entity": "知识库文档",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "knowledge_document_get"
+      ],
+      "correct_category": "knowledge",
+      "alias_category": "文档库",
+      "wrong_neighbor_category": "files"
+    },
+    {
+      "id": "cat_robust:collaboration_email_draft",
+      "query": "写一封评审邀请先存邮件草稿",
+      "entity": "电子邮件",
+      "action": "write",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "collaboration_email_draft"
+      ],
+      "correct_category": "collaboration",
+      "alias_category": "邮件",
+      "wrong_neighbor_category": "calendar"
+    },
+    {
+      "id": "cat_robust:calendar_freebusy_get",
+      "query": "查明天上午什么时候有空开会",
+      "entity": "日历忙闲",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "calendar_freebusy_get"
+      ],
+      "correct_category": "calendar",
+      "alias_category": "日程",
+      "wrong_neighbor_category": "collaboration"
+    },
+    {
+      "id": "cat_robust:media_image_ocr",
+      "query": "识别这张扫描图里的文字",
+      "entity": "图片",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "media_image_ocr"
+      ],
+      "correct_category": "media",
+      "alias_category": "图片",
+      "wrong_neighbor_category": "files"
+    },
+    {
+      "id": "cat_robust:geo_route_driving",
+      "query": "开车从深圳北站到图书馆要多久",
+      "entity": "出行路线",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "geo_route_driving"
+      ],
+      "correct_category": "geo",
+      "alias_category": "地图",
+      "wrong_neighbor_category": "web"
+    },
+    {
+      "id": "cat_robust:ops_logs_search",
+      "query": "查 search-api 超时错误日志",
+      "entity": "服务日志",
+      "action": "read",
+      "tenant_id": "t_demo",
+      "roles": [
+        "common"
+      ],
+      "expected_tools": [
+        "ops_logs_search"
+      ],
+      "correct_category": "ops",
+      "alias_category": "运维",
+      "wrong_neighbor_category": "database"
     }
   ]
 }

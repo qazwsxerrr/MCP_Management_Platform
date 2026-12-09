@@ -22,6 +22,7 @@ from config.database import (
     create_embeddings,
     create_pg_pool,
     create_redis_client,
+    create_reranker,
     ensure_selector_event_loop_on_windows,
 )
 from config.logging import set_trace_id, setup_logging
@@ -64,6 +65,7 @@ def create_gateway_mcp() -> FastMCP:
 
         pool = await create_pg_pool(settings)
         redis_client = await create_redis_client(settings)
+        reranker = create_reranker(settings)
         try:
             await ensure_tables(pool, settings.embedding_dim)
             await sync_servers_to_db(pool, servers_cfg)
@@ -71,12 +73,14 @@ def create_gateway_mcp() -> FastMCP:
                 pool=pool,
                 redis_client=redis_client,
                 embeddings=create_embeddings(settings),
+                reranker=reranker,
                 policy=servers_cfg.gateway,
             )
-            logger.info("MCP 无状态网关生命周期初始化完成")
+            logger.info("MCP 无状态网关生命周期初始化完成 (rerank_model={})", settings.rerank_model)
             yield {"service": active_service}
         finally:
             active_service = None
+            await reranker.aclose()
             await redis_client.aclose()
             await pool.close()
             logger.info("MCP 无状态网关连接资源已全部释放")
@@ -97,23 +101,21 @@ def create_gateway_mcp() -> FastMCP:
         entity: str,
         action: ActionFilter = "any",
         category: str | None = None,
-        top_k: int | None = None,
         identity: RequestIdentity = Depends(_current_identity),
         service: GatewayService = Depends(_current_service),
     ) -> dict[str, Any]:
-        """按任务意图检索当前用户权限可见的下游 MCP 工具，按能力域分组返回精简 Schema。
+        """按任务意图检索当前用户权限可见的下游 MCP 工具，经混合召回与交叉重排后按能力域分组返回精简 Schema。
         在需要外部资料、用户资源、媒体处理或系统操作，且当前对话尚未获取目标工具定义时调用；
         打招呼、常识问答或纯文本处理无需调用。
 
         Args:
             task: 要完成的任务描述（如“读取网页正文”或“检索仓库代码”）
-            entity: 操作核心对象（如“网页”、“文件”、“代码仓库”）
-            action: 动作类型过滤，可选 read / write / delete / any
-            category: 可选能力域过滤（不确定时留空；空召回时会返回当前可见的 available_domains）
-            top_k: 返回工具数量上限（默认 5，最大 10）
+            entity: 操作核心对象（如“网页”、“本地文件”、“代码仓库”、“日历事件”）
+            action: 预期动作类型提示，可选 read / write / delete / any（仅作温和排序加权，不做硬过滤）
+            category: 可选能力域/主题线索（仅辅助召回与排序，不做硬过滤；不确定时留空，空召回时会返回当前可见的 available_domains）
         """
         return await service.handle_search_tools(
-            task=task, entity=entity, action=action, category=category, top_k=top_k, identity=identity
+            task=task, entity=entity, action=action, category=category, identity=identity
         )
 
     @mcp.tool(name="describe_tool")
@@ -123,18 +125,18 @@ def create_gateway_mcp() -> FastMCP:
         identity: RequestIdentity = Depends(_current_identity),
         service: GatewayService = Depends(_current_service),
     ) -> dict[str, Any]:
-        """按需展开指定工具的完整 JSON Schema、超长枚举值、调用示例或安全约束（仅在信息不足时调用）。
+        """按需展开指定工具的枚举值、约束说明、完整 JSON Schema 或调用示例（仅在精简 Schema 信息不足时调用）。
 
         Args:
             tool_name: 目标工具名称
-            sections: 需要展开的段落列表，可选 schema / enums / examples / constraints
+            sections: 需要展开的段落列表，可选 schema / enums / examples / constraints；省略时默认仅返回 enums 与 constraints
         """
         return await service.handle_describe_tool(tool_name=tool_name, sections=sections, identity=identity)
 
     @mcp.tool(name="call_tool")
     async def call_tool(
         tool_name: str,
-        args: dict[str, Any],
+        args: dict[str, Any] | str | None = None,
         schema_version: str | None = None,
         identity: RequestIdentity = Depends(_current_identity),
         service: GatewayService = Depends(_current_service),
@@ -143,7 +145,7 @@ def create_gateway_mcp() -> FastMCP:
 
         Args:
             tool_name: 通过 search_tools 召回的目标工具名称
-            args: 纯净业务参数字典（无需填写 tenant_id / user_id / trace_id，由网关自动带外透传）
+            args: 纯净业务参数 JSON 对象（无参工具可省略；无需填写 tenant_id / user_id / operator_id / trace_id，由网关自动带外透传）
             schema_version: 可选，用于校验工具 Schema 版本一致性
         """
         return await service.handle_call_tool(

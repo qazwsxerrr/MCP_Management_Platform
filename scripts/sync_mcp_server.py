@@ -15,9 +15,15 @@ from loguru import logger
 from pgvector import Vector
 from psycopg.types.json import Jsonb
 
-from config.database import create_embeddings, create_pg_pool, ensure_selector_event_loop_on_windows
+from config.database import (
+    bump_registry_version,
+    create_embeddings,
+    create_pg_pool,
+    create_redis_client,
+    ensure_selector_event_loop_on_windows,
+)
 from config.logging import setup_logging
-from config.server_registry import get_server_by_name, sync_servers_to_db
+from config.server_registry import get_gateway_policy_config, get_server_by_name, sync_servers_to_db
 from config.settings import get_settings
 from scripts.seed_database import build_embedding_text, compute_tool_content_hash, ensure_tables
 
@@ -47,11 +53,13 @@ def _infer_domain_and_action(tool_name: str, server_name: str) -> tuple[str, str
 
 
 async def sync_mcp_server(server_name: str, *, force: bool = False, disable_missing: bool = False) -> dict[str, int]:
-    """拉取目标下游 MCP 服务的 tools/list 并增量同步至 PostgreSQL。"""
+    """拉取目标下游 MCP 服务的 tools/list 并增量同步至 PostgreSQL，同时递增 Redis 注册表版本号。"""
     settings = get_settings()
+    policy = get_gateway_policy_config()
     setup_logging(settings.log_level)
 
     pool = await create_pg_pool(settings)
+    redis_client = await create_redis_client(settings)
     embeddings = create_embeddings(settings)
     try:
         await ensure_tables(pool, settings.embedding_dim)
@@ -77,25 +85,28 @@ async def sync_mcp_server(server_name: str, *, force: bool = False, disable_miss
         existing = {r["tool_name"]: r for r in rows}
 
         to_embed: list[tuple[str, str, str, str, dict[str, Any], str, list[str], str]] = []
-        skipped, remote_names = 0, set()
+        unchanged: list[tuple[str, str, dict[str, Any]]] = []
+        remote_names: set[str] = set()
 
         for tool in remote_tools:
             tname = tool.name
             remote_names.add(tname)
             tdesc = tool.description or tname
             tschema = getattr(tool, "input_schema", None) or {"type": "object", "properties": {}}
-            chash = compute_tool_content_hash(tname, tdesc, tschema)
 
             prev = existing.get(tname)
-            if not force and prev and prev["content_hash"] == chash:
-                skipped += 1
-                continue
-
             inferred_domain, inferred_action = _infer_domain_and_action(tname, server.server_name)
             domain = prev["domain"] if prev else inferred_domain
             action = prev["action"] if prev else inferred_action
             roles = prev["roles"] if prev else ["admin"]  # 新接入未知工具最小权限默认仅 admin 可见
-            to_embed.append((tname, domain, action, tdesc, tschema, chash, roles, build_embedding_text(tname, domain, action, tdesc, tschema)))
+
+            emb_text = build_embedding_text(tname, domain, tdesc, tschema, policy.stripped_fields)
+            chash = compute_tool_content_hash(emb_text, settings.embedding_model)
+            if not force and prev and prev["content_hash"] == chash:
+                unchanged.append((tname, tdesc, tschema))
+                continue
+
+            to_embed.append((tname, domain, action, tdesc, tschema, chash, roles, emb_text))
 
         vectors: list[list[float]] = []
         if to_embed:
@@ -113,12 +124,18 @@ async def sync_mcp_server(server_name: str, *, force: bool = False, disable_miss
                 description = EXCLUDED.description, input_schema = EXCLUDED.input_schema,
                 content_hash = EXCLUDED.content_hash, embedding = EXCLUDED.embedding, updated_at = NOW();
         """
+        refresh_schema_sql = """
+            UPDATE tool_registry SET description = %s, input_schema = %s, updated_at = NOW()
+            WHERE tool_name = %s;
+        """
 
         disabled = 0
         async with pool.connection() as conn:
             async with conn.transaction():
                 for (tname, domain, action, tdesc, tschema, chash, roles, _), vec in zip(to_embed, vectors):
                     await conn.execute(upsert_sql, (tname, server.server_name, domain, action, tdesc, Jsonb(tschema), roles, chash, Vector(vec)))
+                for tname, tdesc, tschema in unchanged:
+                    await conn.execute(refresh_schema_sql, (tdesc, Jsonb(tschema), tname))
                 if disable_missing:
                     stale = set(existing) - remote_names
                     if stale:
@@ -128,10 +145,18 @@ async def sync_mcp_server(server_name: str, *, force: bool = False, disable_miss
                         )
                         disabled = len(stale)
 
-        summary = {"remote_total": len(remote_tools), "synced_embedded": len(to_embed), "unchanged_skipped": skipped, "disabled_missing": disabled}
+        registry_version = await bump_registry_version(redis_client)
+        summary = {
+            "remote_total": len(remote_tools),
+            "synced_embedded": len(to_embed),
+            "unchanged_skipped": len(unchanged),
+            "disabled_missing": disabled,
+            "registry_version": registry_version,
+        }
         logger.info("下游服务 {} 增量同步完成: {}", server.server_name, summary)
         return summary
     finally:
+        await redis_client.aclose()
         await pool.close()
 
 
