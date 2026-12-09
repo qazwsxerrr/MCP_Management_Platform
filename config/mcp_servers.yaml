@@ -8,11 +8,11 @@ gateway:
   rrf_k: 60
   rrf_dense_weight: 1.0
   rrf_bm25_weight: 1.0
-  rrf_top_n: 15
-  min_rerank_score: 0.010
-  relative_cutoff_ratio: 0.05
-  action_match_bonus: 0.03
-  category_match_bonus: 0.03
+  rrf_top_n: 10
+  min_rerank_score: 0.020
+  relative_cutoff_ratio: 0.15
+  action_match_bonus: 0.25
+  category_match_bonus: 0.25
   enable_mmr: true
   mmr_lambda: 0.85
   search_cache_ttl_sec: 60

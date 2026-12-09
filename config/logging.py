@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import sys
 from contextvars import ContextVar
+from pathlib import Path
 
 from loguru import logger
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+LOG_FILE_PATH = PROJECT_ROOT / "logs" / "app.log"
 trace_id_var: ContextVar[str] = ContextVar("trace_id", default="-")
 _configured: bool = False
 
@@ -33,16 +36,22 @@ def setup_logging(level: str = "INFO") -> None:
 
     logger.remove()
     logger.configure(patcher=_patch_record)
+    fmt = (
+        "<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | "
+        "<level>{level: <8}</level> | "
+        "trace=<cyan>{extra[trace_id]}</cyan> | "
+        "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - "
+        "<level>{message}</level>"
+    )
+    logger.add(sys.stderr, level=level.upper(), format=fmt, backtrace=False, diagnose=False)
+    LOG_FILE_PATH.parent.mkdir(parents=True, exist_ok=True)
     logger.add(
-        sys.stderr,
+        LOG_FILE_PATH,
         level=level.upper(),
-        format=(
-            "<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | "
-            "<level>{level: <8}</level> | "
-            "trace=<cyan>{extra[trace_id]}</cyan> | "
-            "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - "
-            "<level>{message}</level>"
-        ),
+        format=fmt,
+        rotation="20 MB",
+        retention="7 days",
+        encoding="utf-8",
         backtrace=False,
         diagnose=False,
     )

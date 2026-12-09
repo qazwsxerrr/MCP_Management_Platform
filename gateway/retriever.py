@@ -6,6 +6,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import math
 import re
 import time
 import unicodedata
@@ -35,7 +36,7 @@ DescribeSection = Literal["schema", "enums", "examples", "constraints"]
 RetrievalMode = Literal["dense_only", "hybrid_rrf", "hybrid_rerank"]
 
 DEFAULT_DESCRIBE_SECTIONS: tuple[str, ...] = ("enums", "constraints")
-SEARCH_CACHE_PREFIX = "mcp:search:v3"
+SEARCH_CACHE_PREFIX = "mcp:search:v4"
 
 _COMPLEX_SCHEMA_KEYS = ("properties", "$ref", "$dynamicRef", "oneOf", "anyOf", "allOf", "if")
 _PASSTHROUGH_SCHEMA_KEYS = (
@@ -139,14 +140,24 @@ def load_synonyms_config(path: Path | None = None) -> SynonymsConfig:
             if key:
                 domain_alias_map[key] = canon
 
-    synonym_buckets: dict[str, set[str]] = {}
-    for group in raw.get("synonyms") or []:
-        terms = [normalize_text(str(t)).lower() for t in (group or []) if normalize_text(str(t))]
-        if len(terms) < 2:
+    raw_synonyms = raw.get("synonyms") or {}
+    if not isinstance(raw_synonyms, dict):
+        raise ValueError(f"同义词配置 synonyms 必须为单向映射对象: {cfg_path}")
+
+    synonym_map: dict[str, tuple[str, ...]] = {}
+    for raw_src, raw_targets in raw_synonyms.items():
+        src = normalize_text(str(raw_src)).lower()
+        if not src:
             continue
-        for term in terms:
-            synonym_buckets.setdefault(term, set()).update(t for t in terms if t != term)
-    synonym_map = {k: tuple(sorted(v)) for k, v in synonym_buckets.items()}
+        targets = tuple(
+            dict.fromkeys(
+                t
+                for raw_t in (raw_targets or [])
+                if (t := normalize_text(str(raw_t)).lower()) and t != src
+            )
+        )
+        if targets:
+            synonym_map[src] = targets
 
     stopwords = frozenset(
         normalize_text(str(w)).lower() for w in (raw.get("stopwords") or []) if normalize_text(str(w))
@@ -197,11 +208,23 @@ def tokenize_text(
     if expand_synonyms and tokens:
         expanded: list[str] = list(tokens)
         seen = set(tokens)
-        for tok in tokens:
-            for syn in synonyms.synonym_map.get(tok, ()):
+        norm_lower = norm.lower()
+        norm_compact = norm_lower.replace(" ", "")
+
+        def _append_targets(targets: tuple[str, ...]) -> None:
+            for syn in targets:
                 if syn not in seen and syn not in synonyms.stopwords:
                     expanded.append(syn)
                     seen.add(syn)
+
+        for tok in tokens:
+            _append_targets(synonyms.synonym_map.get(tok, ()))
+
+        # 命中含中文的复合短语（即使 jieba 拆成了更细粒度的词元，也按单向映射补充目标词）
+        for phrase, targets in synonyms.synonym_map.items():
+            if len(phrase) >= 2 and _CJK_RUN_RE.search(phrase):
+                if phrase in norm_lower or phrase in norm_compact:
+                    _append_targets(targets)
         return expanded
     return tokens
 
@@ -378,6 +401,18 @@ def select_with_mmr(
     return selected
 
 
+def _apply_logit_bias(prob: float, delta: float, eps: float = 1e-6) -> float:
+    """在 Logit 空间对 Sigmoid 概率施加偏置，保证全分数段尺度一致且严格落在 (0, 1) 内。"""
+    if delta == 0.0:
+        return prob
+    clamped = min(1.0 - eps, max(eps, prob))
+    z = math.log(clamped / (1.0 - clamped)) + delta
+    if z >= 0.0:
+        return 1.0 / (1.0 + math.exp(-z))
+    ez = math.exp(z)
+    return ez / (1.0 + ez)
+
+
 def filter_and_rank_reranked_candidates(
     candidates: list[dict[str, Any]],
     *,
@@ -386,7 +421,7 @@ def filter_and_rank_reranked_candidates(
     policy: GatewayPolicyConfig,
     top_k: int | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """对 Rerank 后候选执行：原始分双阈值过滤 → action/category 温和加权 → 可选 MMR 选优。
+    """对 Rerank 后候选执行：原始分双阈值过滤 → action/category Logit 空间温和偏置 → 可选 MMR 选优。
 
     注意：双阈值过滤严格基于未加权的原始 rerank_score，防止域外或低相关工具因加权被抬过门槛。
     """
@@ -411,12 +446,12 @@ def filter_and_rank_reranked_candidates(
         elif len(candidates) > 1 and raw_score < rel_floor:
             cand["drop_reason"] = "relative_drop_cutoff"
         else:
-            bonus = 0.0
+            delta = 0.0
             if cand["action_matched"]:
-                bonus += policy.action_match_bonus
+                delta += policy.action_match_bonus
             if cand["category_matched"]:
-                bonus += policy.category_match_bonus
-            cand["adjusted_score"] = min(1.0, raw_score + bonus)
+                delta += policy.category_match_bonus
+            cand["adjusted_score"] = _apply_logit_bias(raw_score, delta)
             passing.append(cand)
 
     passing.sort(
@@ -743,7 +778,7 @@ class ToolRetriever:
                     cache_hit=True,
                 )
 
-        # Stage 1: 纯净自然语言 Dense 召回（不混入 action，也不因错传 category 污染向量）
+        # 纯净自然语言 Dense 召回（不混入 action，也不因错传 category 污染向量）
         dense_query = f"{norm_task} {norm_entity}".strip()
         if mode == "dense_only":
             dense_rows, embed_ms, dense_ms = await self._dense_recall(
@@ -801,7 +836,7 @@ class ToolRetriever:
             limit=policy.bm25_top_k,
         )
 
-        # Stage 2: RRF 倒数排名融合
+        # RRF 倒数排名融合
         merged: dict[str, dict[str, Any]] = {}
         dense_ranks: dict[str, int] = {}
         bm25_ranks: dict[str, int] = {}
@@ -860,7 +895,7 @@ class ToolRetriever:
                 norm_action=norm_action,
             )
 
-        # Stage 3: BGE-Reranker 交叉重排 + 原始分双阈值过滤 + action/category 温和加权 + 可选 MMR
+        # BGE-Reranker 交叉重排 + 原始分双阈值过滤 + action/category 温和加权 + 可选 MMR
         rrf_top = all_candidates[: policy.rrf_top_n]
         rrf_dropped = all_candidates[policy.rrf_top_n :]
         for cand in rrf_dropped:

@@ -40,6 +40,9 @@ async def test_agent_e2e_web_content_and_shared_trace_id(gateway_server: str) ->
     assert "call_tool" in tool_names
     assert "MCP" in result["final_answer"]
     assert any(kw in result["final_answer"] for kw in ("模拟", "测试", "Mock", "mock"))
+    assert result["metrics"]["ttft_ms"] is not None and result["metrics"]["ttft_ms"] > 0
+    assert result["metrics"]["total_ms"] >= result["metrics"]["ttft_ms"]
+    assert result["metrics"]["total_tokens"] > 0
 
     rows = await _fetch_call_logs(result["trace_id"])
     stages = [r["stage"] for r in rows]

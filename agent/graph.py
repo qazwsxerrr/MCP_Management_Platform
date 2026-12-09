@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from typing import Any
 
@@ -11,7 +12,7 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware, ModelFallbackMiddleware
 from langchain.mcp import MCPAdapter
 from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from loguru import logger
@@ -48,6 +49,7 @@ def _make_chat_model(model: str, api_key: str, base_url: str, label: str, temper
         temperature=temperature,
         timeout=60.0,
         max_retries=1,
+        stream_usage=True,
         callbacks=[_LLMErrorCallback(f"{label}:{model}")],
     )
 
@@ -84,7 +86,7 @@ async def run_agent_turn(
     settings: Settings | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
     thread_id: str | None = None,
-    recursion_limit: int = 12,
+    recursion_limit: int = 24,
 ) -> dict[str, Any]:
     """执行单轮 Agent 调用（多轮历史由 checkpointer 自动传入，本轮增量由原生 astream 输出）。"""
     cfg = settings or get_settings()
@@ -105,7 +107,14 @@ async def run_agent_turn(
         invoke_config["configurable"] = {"thread_id": thread_id or effective_trace_id}
 
     tool_calls: list[dict[str, Any]] = []
+    tool_outputs: list[dict[str, Any]] = []
+    # 按单次 LLM 调用的 message id 记录末个 chunk 的 usage（兼容每 chunk 返回累计 usage 的厂商，避免重复累加）
+    step_usage: dict[str, dict[str, int]] = {}
+    models_seen: set[str] = set()
     final_answer = ""
+    ttft_ms: float | None = None
+    t_start = time.perf_counter()
+
     async with create_gateway_adapter(
         tenant_id=tenant_id, user_id=user_id, roles=clean_roles, trace_id=effective_trace_id, gateway_url=gateway_url
     ) as adapter:
@@ -116,15 +125,59 @@ async def run_agent_turn(
             middleware=middlewares,
             checkpointer=checkpointer,
         )
-        async for update in agent.astream(
-            {"messages": [HumanMessage(content=query)]}, config=invoke_config, stream_mode="updates"
+        t_stream_start = time.perf_counter()
+        async for mode, chunk in agent.astream(
+            {"messages": [HumanMessage(content=query)]},
+            config=invoke_config,
+            stream_mode=["messages", "updates"],
         ):
-            for node_state in update.values():
-                for msg in (node_state or {}).get("messages", ()):
-                    if isinstance(msg, AIMessage):
-                        tool_calls.extend({"name": tc.get("name"), "args": tc.get("args")} for tc in msg.tool_calls)
-                        if isinstance(msg.content, str) and msg.content.strip():
-                            final_answer = msg.content.strip()
+            if mode == "messages":
+                msg_chunk = chunk[0] if isinstance(chunk, tuple) and chunk else chunk
+                if isinstance(msg_chunk, AIMessageChunk):
+                    if ttft_ms is None and (
+                        (isinstance(msg_chunk.content, str) and msg_chunk.content)
+                        or getattr(msg_chunk, "tool_call_chunks", None)
+                    ):
+                        ttft_ms = round((time.perf_counter() - t_stream_start) * 1000, 2)
+                    usage = getattr(msg_chunk, "usage_metadata", None)
+                    if usage and msg_chunk.id:
+                        step_usage[msg_chunk.id] = {
+                            "input_tokens": int(usage.get("input_tokens") or 0),
+                            "output_tokens": int(usage.get("output_tokens") or 0),
+                            "total_tokens": int(usage.get("total_tokens") or 0),
+                        }
+                    model_name = (getattr(msg_chunk, "response_metadata", None) or {}).get("model_name")
+                    if model_name:
+                        models_seen.add(str(model_name))
+                continue
+
+            if mode == "updates" and isinstance(chunk, dict):
+                for node_state in chunk.values():
+                    for msg in (node_state or {}).get("messages", ()):
+                        if isinstance(msg, AIMessage):
+                            tool_calls.extend({"name": tc.get("name"), "args": tc.get("args")} for tc in msg.tool_calls)
+                            if isinstance(msg.content, str) and msg.content.strip():
+                                final_answer = msg.content.strip()
+                        elif isinstance(msg, ToolMessage):
+                            tool_outputs.append({"name": getattr(msg, "name", None), "content": msg.content})
+
+    total_ms = round((time.perf_counter() - t_start) * 1000, 2)
+    input_tokens = sum(u["input_tokens"] for u in step_usage.values())
+    output_tokens = sum(u["output_tokens"] for u in step_usage.values())
+    total_tokens = sum(u["total_tokens"] for u in step_usage.values())
+    models_used = sorted(models_seen)
+    logger.info(
+        "agent_turn tenant={} user={} models={} ttft_ms={} total_ms={} tokens={}/{}/{} tool_calls={}",
+        tenant_id,
+        user_id,
+        models_used,
+        ttft_ms,
+        total_ms,
+        input_tokens,
+        output_tokens,
+        total_tokens,
+        len(tool_calls),
+    )
 
     return {
         "trace_id": effective_trace_id,
@@ -133,4 +186,13 @@ async def run_agent_turn(
         "roles": clean_roles,
         "final_answer": final_answer,
         "tool_calls": tool_calls,
+        "tool_outputs": tool_outputs,
+        "metrics": {
+            "ttft_ms": ttft_ms,
+            "total_ms": total_ms,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": total_tokens,
+            "models": models_used,
+        },
     }

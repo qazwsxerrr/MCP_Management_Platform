@@ -77,11 +77,11 @@ def test_eval_labels_and_hard_negatives_are_consistent():
     assert eval_doc["cases"] == cases
     assert eval_doc["multi_intent_cases"] == build_multi_intent_cases()
     assert eval_doc["category_robustness_cases"] == build_category_robustness_cases(tools)
-    assert len({c["id"] for c in cases}) == len(cases) == 208
-    assert Counter(c["kind"] for c in cases) == {"positive": 200, "out_of_scope": 6, "permission": 1, "tenant": 1}
+    assert len({c["id"] for c in cases}) == len(cases) == 211
+    assert Counter(c["kind"] for c in cases) == {"positive": 200, "out_of_scope": 9, "permission": 1, "tenant": 1}
     by_name = {t["tool_name"]: t for t in tools}
     for c in cases:
-        assert c["entity"]
+        assert "entity" not in c
         assert c["action"] in {"read", "write", "delete", "any"}
         for name in c["expected_tools"]:
             t = by_name[name]
@@ -89,7 +89,7 @@ def test_eval_labels_and_hard_negatives_are_consistent():
             assert not t["tenant_ids"] or c["tenant_id"] in t["tenant_ids"]
         assert not set(c.get("hard_negatives", [])) & set(c["expected_tools"])
     for c in [*eval_doc["multi_intent_cases"], *eval_doc["category_robustness_cases"]]:
-        assert c["entity"]
+        assert "entity" not in c
         for name in c["expected_tools"]:
             t = by_name[name]
             assert set(c["roles"]) & set(t["roles"]), f"{c['id']} -> {name}"
@@ -121,15 +121,74 @@ def test_eval_metrics_keep_retrieval_and_visibility_denominators_separate():
     from scripts.evaluate_mock_retrieval import summarize
 
     results = [
-        {"kind": "positive", "hit": True, "reciprocal_rank": 0.5},
-        {"kind": "positive", "hit": False, "reciprocal_rank": 0.0},
-        {"kind": "out_of_scope", "empty_recall": True},
-        {"kind": "out_of_scope", "empty_recall": False},
+        {"kind": "positive", "rank": 2, "hit": True, "call_hit": True, "reciprocal_rank": 0.5, "empty_recall": False, "ttft_ms": 120.0, "total_ms": 800.0, "input_tokens": 100, "output_tokens": 50, "total_tokens": 150},
+        {"kind": "positive", "rank": None, "hit": False, "call_hit": False, "reciprocal_rank": 0.0, "empty_recall": True, "ttft_ms": 200.0, "total_ms": 1000.0, "input_tokens": 100, "output_tokens": 40, "total_tokens": 140},
+        {"kind": "out_of_scope", "empty_recall": True, "called_tools": [], "ttft_ms": 150.0, "total_ms": 600.0, "input_tokens": 90, "output_tokens": 30, "total_tokens": 120},
+        {"kind": "out_of_scope", "empty_recall": False, "called_tools": ["code_repository_search"], "ttft_ms": 180.0, "total_ms": 700.0, "input_tokens": 90, "output_tokens": 30, "total_tokens": 120},
         {"kind": "permission", "leaked_tools": []},
         {"kind": "tenant", "leaked_tools": ["knowledge_private_search"]},
     ]
     metrics = summarize(results)
     assert metrics["recall_at_k"] == 0.5
+    assert metrics["call_accuracy"] == 0.5
     assert metrics["mrr"] == 0.25
     assert metrics["out_of_scope_empty_rate"] == 0.5
+    assert metrics["oos_zero_call_rate"] == 0.5
     assert metrics["access_leaks"] == 1
+    assert metrics["total_tokens_total"] == 530
+
+
+def test_build_search_inputs_snapshot():
+    from scripts.evaluate_mock_retrieval import build_search_inputs_snapshot
+
+    results = [
+        {
+            "id": "web_search:1",
+            "kind": "positive",
+            "query": "上网查找 MCP",
+            "trace_id": "tr_1",
+            "search_calls": [{"task": "搜索 MCP", "entity": "网页", "action": "read", "category": None}],
+            "expected_tools": ["web_search"],
+        },
+        {
+            "id": "permission:restart",
+            "kind": "permission",
+            "query": "重启服务",
+            "trace_id": "tr_2",
+            "error": "GraphRecursionError",
+            "search_calls": [],
+            "expected_tools": [],
+        },
+        {
+            "id": "web_page_fetch:1",
+            "kind": "positive",
+            "query": "缺少链接",
+            "trace_id": "tr_3",
+            "search_calls": [],
+            "expected_tools": ["web_page_fetch"],
+        },
+    ]
+    case_meta = {
+        "web_search:1": {"tenant_id": "t_demo", "roles": ["common"], "expected_tools": ["web_search"]},
+        "permission:restart": {
+            "tenant_id": "t_demo",
+            "roles": ["common"],
+            "expected_tools": [],
+            "forbidden_tools": ["ops_service_restart"],
+        },
+        "web_page_fetch:1": {"tenant_id": "t_demo", "roles": ["common"], "expected_tools": ["web_page_fetch"]},
+    }
+    snap = build_search_inputs_snapshot(
+        results=results,
+        case_meta=case_meta,
+        dataset_version="2.0.0",
+        llm_model="Qwen3.8-27B",
+        fallback_search_args_by_trace={
+            "tr_2": {"task": "重启服务", "entity": "服务", "action": "write", "category": "ops"}
+        },
+    )
+    assert snap["captured_search_cases"] == 2
+    assert snap["skipped_no_search_cases"] == ["web_page_fetch:1"]
+    assert snap["cases"][0]["source"] == "agent_turn"
+    assert snap["cases"][1]["source"] == "call_log"
+    assert snap["cases"][1]["forbidden_tools"] == ["ops_service_restart"]

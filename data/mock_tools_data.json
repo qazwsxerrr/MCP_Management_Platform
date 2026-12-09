@@ -62,8 +62,8 @@
       ]
     },
     "eval_queries": [
-      "上网查找 MCP 工具发现资料",
-      "Search public websites about MCP discovery"
+      "上网搜 5 条关于 MCP 工具发现的资料",
+      "Search public websites for 5 results about MCP discovery"
     ]
   },
   {
@@ -127,8 +127,8 @@
       ]
     },
     "eval_queries": [
-      "找最近一周人工智能相关新闻",
-      "Find recent AI news articles"
+      "找最近 7 天人工智能相关新闻",
+      "Find AI news articles from the last 7 days"
     ]
   },
   {
@@ -192,8 +192,8 @@
       "content": "# MCP\n工具可按需发现并调用。"
     },
     "eval_queries": [
-      "读取这个链接的网页正文",
-      "Fetch the text of a known web page"
+      "把 https://modelcontextprotocol.io/introduction 的网页正文按 markdown 格式读出来",
+      "Fetch the markdown text of https://modelcontextprotocol.io/introduction"
     ]
   },
   {
@@ -253,8 +253,8 @@
       "height": 900
     },
     "eval_queries": [
-      "给这个网页截一张完整图片",
-      "Capture a full page screenshot"
+      "给 https://docs.python.org/3/ 截一张整页长图",
+      "Capture a full page screenshot of https://docs.python.org/3/"
     ]
   },
   {
@@ -309,8 +309,8 @@
       ]
     },
     "eval_queries": [
-      "列出页面中的超链接",
-      "Extract hyperlinks from this page"
+      "提取 https://modelcontextprotocol.io/docs 页面里的所有超链接",
+      "Extract hyperlinks from https://modelcontextprotocol.io/docs"
     ]
   },
   {
@@ -374,8 +374,8 @@
       "crawled_count": 1
     },
     "eval_queries": [
-      "采集这个文档站的三个页面",
-      "Crawl a small documentation website"
+      "从 https://docs.pydantic.dev/latest/ 开始抓最多 3 个文档页",
+      "Crawl up to 3 pages starting from https://docs.pydantic.dev/latest/"
     ]
   },
   {
@@ -433,8 +433,8 @@
       "page_title": "Next fixture page"
     },
     "eval_queries": [
-      "点击网页的下一页按钮",
-      "Click a button on a browser page"
+      "打开 https://news.ycombinator.com 并点击 a.morelink 下一页按钮",
+      "Click a.morelink on https://news.ycombinator.com"
     ]
   },
   {
@@ -518,8 +518,8 @@
       "submitted": false
     },
     "eval_queries": [
-      "在网页表单中填写姓名",
-      "Fill form fields without submitting"
+      "在 https://app.acme.io/signup 页面的 #full_name 输入框填“林晨”，先别提交",
+      "Fill #full_name with 'Lin Chen' on https://app.acme.io/signup without submitting"
     ]
   },
   {
@@ -574,8 +574,8 @@
       ]
     },
     "eval_queries": [
-      "读取这个 RSS 的最新条目",
-      "Read entries from an RSS feed"
+      "读取 https://hnrss.org/frontpage 的最新 RSS 条目",
+      "Read latest entries from RSS feed https://hnrss.org/frontpage"
     ]
   },
   {
@@ -628,8 +628,8 @@
       "size_bytes": 2048
     },
     "eval_queries": [
-      "下载这个公开 PDF 链接",
-      "Download a file from a public URL"
+      "把公开论文 PDF https://arxiv.org/pdf/2405.09876.pdf 下载下来",
+      "Download the PDF file from https://arxiv.org/pdf/2405.09876.pdf"
     ]
   },
   {
@@ -681,8 +681,8 @@
       "description": "模拟链接预览"
     },
     "eval_queries": [
-      "获取链接预览卡片的信息",
-      "Get URL title and metadata"
+      "获取 https://github.com/modelcontextprotocol/servers 的链接预览标题和摘要",
+      "Get URL title and metadata for https://github.com/modelcontextprotocol/servers"
     ]
   },
   {
@@ -737,7 +737,7 @@
       ]
     },
     "eval_queries": [
-      "搜索一张山间湖泊图片",
+      "在网上搜一张山间湖泊的公开图片",
       "Find existing images of a mountain lake"
     ]
   },
@@ -810,8 +810,8 @@
       "total": 1
     },
     "eval_queries": [
-      "查看 docs 目录有哪些文件",
-      "List files in a local directory"
+      "列出 /projects/docs 目录第 1 页（每页 20 条）的文件",
+      "List page 1 (20 items) of files in /projects/docs"
     ]
   },
   {
@@ -875,8 +875,8 @@
       ]
     },
     "eval_queries": [
-      "在本地目录找架构设计文件",
-      "Search local files for architecture notes"
+      "在 /projects 目录下搜包含“架构”关键词的文件",
+      "Search local files under /projects for architecture notes"
     ]
   },
   {
@@ -929,8 +929,8 @@
       "encoding": "utf-8"
     },
     "eval_queries": [
-      "打开本地 guide.md 查看内容",
-      "Read a local text file by path"
+      "打开本地文件 /projects/docs/onboarding.md 查看内容",
+      "Read the local text file /projects/docs/onboarding.md"
     ]
   },
   {
@@ -988,8 +988,8 @@
       "revision": "mock-r2"
     },
     "eval_queries": [
-      "把会议笔记保存到本地文件",
-      "Write text to a local file"
+      "把“Q4 复盘要点：接口延迟降低 30%”保存到 /projects/notes/q4_review.md",
+      "Write 'Q4 review: latency down 30%' to /projects/notes/q4_review.md"
     ]
   },
   {
@@ -1046,8 +1046,8 @@
       "status": "MOVED"
     },
     "eval_queries": [
-      "把 a.md 移到 docs 目录",
-      "Move or rename a local file"
+      "把 /projects/draft.md 移到 /projects/docs/draft.md",
+      "Move /projects/draft.md to /projects/docs/draft.md"
     ]
   },
   {
@@ -1097,8 +1097,8 @@
       "status": "DELETED"
     },
     "eval_queries": [
-      "删除这个过期本地文件",
-      "Delete a local file"
+      "删掉过期的本地备份 /projects/tmp/backup_2025.log",
+      "Delete the obsolete file /projects/tmp/backup_2025.log"
     ]
   },
   {
@@ -1150,8 +1150,8 @@
       "modified_at": "2026-12-01T08:00:00Z"
     },
     "eval_queries": [
-      "看看这个文件的大小和修改时间",
-      "Inspect file metadata"
+      "查一下 /projects/docs/onboarding.md 的文件大小和最后修改时间",
+      "Inspect file size and modified time of /projects/docs/onboarding.md"
     ]
   },
   {
@@ -1206,8 +1206,8 @@
       ]
     },
     "eval_queries": [
-      "在云盘里找研究笔记",
-      "Search cloud drive files"
+      "在云盘里搜索“研究笔记”",
+      "Search cloud drive files for research notes"
     ]
   },
   {
@@ -1259,8 +1259,8 @@
       "resource_ref": "mock://cloud/drive-doc-01.md"
     },
     "eval_queries": [
-      "下载云盘里 drive-doc-01 文件",
-      "Download a cloud file by its ID"
+      "从云盘下载文件 ID 为 f_90421 的文档",
+      "Download cloud drive file f_90421"
     ]
   },
   {
@@ -1318,8 +1318,8 @@
       "status": "UPLOADED"
     },
     "eval_queries": [
-      "把笔记上传到云盘文件夹",
-      "Upload a resource to a cloud folder"
+      "把本地文件 /projects/notes/q4_review.md 上传到云盘文件夹 fld_2026_q4",
+      "Upload /projects/notes/q4_review.md to cloud folder fld_2026_q4"
     ]
   },
   {
@@ -1400,8 +1400,8 @@
       "share_url": "https://example.org/mock/share/01"
     },
     "eval_queries": [
-      "创建七天有效的云盘只读分享链接",
-      "Create an expiring cloud file share link"
+      "给云盘文件 f_90421 生成一个 7 天有效的只读分享链接",
+      "Create a 7-day view-only share link for cloud file f_90421"
     ]
   },
   {
@@ -1478,8 +1478,8 @@
       "moved_count": 1
     },
     "eval_queries": [
-      "把一批文件按路径列表移动",
-      "Batch move files with path mappings"
+      "批量归档文件：把 /projects/jan.csv 移到 /projects/archive/jan.csv，把 /projects/feb.csv 移到 /projects/archive/feb.csv",
+      "Batch move /projects/jan.csv to /projects/archive/jan.csv and /projects/feb.csv to /projects/archive/feb.csv"
     ]
   },
   {
@@ -1488,7 +1488,7 @@
     "domain": "code",
     "source_profile": "code_repository",
     "action": "read",
-    "description": "按仓库名称和说明搜索项目；适合定位代码仓库，仓库内部源码匹配使用代码搜索。",
+    "description": "按 Git 代码仓库名称和说明搜索软件项目；适合定位源码托管仓库，仓库内部源码匹配使用代码搜索。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1496,7 +1496,7 @@
       "properties": {
         "query": {
           "type": "string",
-          "description": "仓库关键词",
+          "description": "代码仓库关键词",
           "minLength": 1
         }
       },
@@ -1544,7 +1544,7 @@
     "domain": "code",
     "source_profile": "code_repository",
     "action": "read",
-    "description": "在指定仓库搜索源代码与符号并返回文件位置；适合函数定位，普通本地资料使用文件搜索。",
+    "description": "在指定 Git 代码仓库搜索源代码与符号并返回文件位置；适合函数定位，普通本地资料使用文件搜索。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1600,8 +1600,8 @@
       ]
     },
     "eval_queries": [
-      "在仓库里定位 search_tools 函数",
-      "Search a repository for a function definition"
+      "在代码仓库 acme/search-gateway 里定位 search_tools 函数",
+      "Search repository acme/search-gateway for search_tools definition"
     ]
   },
   {
@@ -1610,7 +1610,7 @@
     "domain": "code",
     "source_profile": "code_repository",
     "action": "read",
-    "description": "按仓库、路径与分支读取版本化源文件；适合代码审查，本地工作区路径使用文件读取。",
+    "description": "按 Git 代码仓库、路径与分支读取版本化源文件；适合代码审查，本地工作区路径使用文件读取。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1623,12 +1623,12 @@
         },
         "path": {
           "type": "string",
-          "description": "仓库路径",
+          "description": "代码仓库路径",
           "minLength": 1
         },
         "ref": {
           "type": "string",
-          "description": "分支或提交",
+          "description": "分支或 Git 提交",
           "minLength": 1
         }
       },
@@ -1666,8 +1666,8 @@
       "sha": "mock-file-sha"
     },
     "eval_queries": [
-      "读取 main 分支的 README",
-      "Read a repository file at a revision"
+      "读取 acme/search-gateway 仓库 main 分支下的 README.md",
+      "Read README.md on branch main of acme/search-gateway"
     ]
   },
   {
@@ -1676,7 +1676,7 @@
     "domain": "code",
     "source_profile": "code_repository",
     "action": "read",
-    "description": "搜索仓库 issue 及其状态；适合缺陷和需求追踪，团队看板任务使用协作任务搜索。",
+    "description": "搜索 Git 代码仓库 issue 及其状态；适合软件缺陷和需求追踪，团队看板任务使用协作任务搜索。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1732,8 +1732,8 @@
       ]
     },
     "eval_queries": [
-      "查仓库里关于超时的 issue",
-      "Search repository issues about timeouts"
+      "查一下 acme/search-gateway 仓库里关于 timeout 的 issue",
+      "Search issues about timeout in acme/search-gateway"
     ]
   },
   {
@@ -1742,7 +1742,7 @@
     "domain": "code",
     "source_profile": "code_repository",
     "action": "write",
-    "description": "在代码仓库创建标题和正文明确的 issue；适合记录缺陷，需要开发者角色，不提交代码改动。",
+    "description": "在 Git 代码仓库创建标题和正文明确的 issue；适合记录软件缺陷，需要开发者角色，不提交代码改动。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1798,8 +1798,8 @@
       "state": "open"
     },
     "eval_queries": [
-      "给仓库提交一个缺陷 issue",
-      "Create a repository issue"
+      "在 acme/search-gateway 提一个标题为“上游超时”、内容为“高峰期偶发 504”的缺陷 issue",
+      "Create an issue in acme/search-gateway titled 'Upstream timeout' with body 'Occasional 504 at peak'"
     ]
   },
   {
@@ -1808,7 +1808,7 @@
     "domain": "code",
     "source_profile": "code_repository",
     "action": "read",
-    "description": "列出仓库拉取请求及合并状态；适合检查待审查改动，已提交历史使用提交列表。",
+    "description": "列出 Git 代码仓库拉取请求（PR）及合并状态；适合检查待审查改动，已提交历史使用 Git 提交列表。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1869,8 +1869,8 @@
       ]
     },
     "eval_queries": [
-      "列出仓库尚未合并的 PR",
-      "List open pull requests"
+      "列出 acme/search-gateway 仓库目前还没合并的 open PR",
+      "List open pull requests in acme/search-gateway"
     ]
   },
   {
@@ -1879,7 +1879,7 @@
     "domain": "code",
     "source_profile": "code_repository",
     "action": "read",
-    "description": "读取指定拉取请求的文件差异；适合审查具体改动，不返回完整仓库提交历史。",
+    "description": "读取指定 Git 拉取请求（PR）的文件差异；适合审查具体代码改动，不返回完整 Git 提交历史。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1933,8 +1933,8 @@
       ]
     },
     "eval_queries": [
-      "查看第七号 PR 修改了什么代码",
-      "Get the diff of a pull request"
+      "看看 acme/search-gateway 第 128 号 PR 改了什么代码",
+      "Get the diff of pull request #128 in acme/search-gateway"
     ]
   },
   {
@@ -1943,7 +1943,7 @@
     "domain": "code",
     "source_profile": "code_repository",
     "action": "read",
-    "description": "列出指定分支的提交摘要；适合查看版本历史，待合并变更使用拉取请求列表。",
+    "description": "列出 Git 代码仓库指定分支的 Git 提交摘要；适合查看代码版本历史，待合并变更使用拉取请求列表。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1998,8 +1998,8 @@
       ]
     },
     "eval_queries": [
-      "看看 main 分支最近的提交",
-      "List commit history on main"
+      "看看 acme/search-gateway 仓库 main 分支最近的提交记录",
+      "List recent commits on branch main in acme/search-gateway"
     ]
   },
   {
@@ -2008,7 +2008,7 @@
     "domain": "code",
     "source_profile": "code_repository",
     "action": "write",
-    "description": "从已有分支创建开发分支；适合启动独立改动，需要开发者权限。",
+    "description": "在 Git 代码仓库从已有分支创建开发分支；适合启动独立代码改动，需要开发者权限。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -2063,8 +2063,8 @@
       "status": "CREATED"
     },
     "eval_queries": [
-      "从 main 创建开发分支",
-      "Create a repository branch"
+      "在 acme/search-gateway 从 main 切一个新分支 feature/rerank-tuning",
+      "Create branch feature/rerank-tuning from main in acme/search-gateway"
     ]
   },
   {
@@ -2073,7 +2073,7 @@
     "domain": "code",
     "source_profile": "code_repository",
     "action": "delete",
-    "description": "删除指定非保护开发分支；适合清理过期分支，需要开发者权限。",
+    "description": "删除 Git 代码仓库指定非保护开发分支；适合清理过期分支，需要开发者权限。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -2121,8 +2121,8 @@
       "status": "DELETED"
     },
     "eval_queries": [
-      "清理仓库旧开发分支",
-      "Delete an obsolete repository branch"
+      "删掉 acme/search-gateway 里的过期分支 feature/legacy-v1",
+      "Delete obsolete branch feature/legacy-v1 in acme/search-gateway"
     ]
   },
   {
@@ -2184,8 +2184,8 @@
       ]
     },
     "eval_queries": [
-      "查测试工作流最近的构建记录",
-      "List CI workflow runs"
+      "查 acme/search-gateway 仓库 ci-tests 工作流最近的构建记录",
+      "List CI workflow runs for ci-tests in acme/search-gateway"
     ]
   },
   {
@@ -2250,8 +2250,8 @@
       "status": "QUEUED"
     },
     "eval_queries": [
-      "手动运行 main 分支的 CI 测试",
-      "Dispatch a CI workflow"
+      "手动触发 acme/search-gateway 在 main 分支的 ci-tests 工作流",
+      "Dispatch workflow ci-tests on branch main in acme/search-gateway"
     ]
   },
   {
@@ -2352,8 +2352,8 @@
       ]
     },
     "eval_queries": [
-      "列出 analytics 库有哪些表",
-      "List tables in a database"
+      "列出 analytics 数据库有哪些表",
+      "List tables in the analytics database"
     ]
   },
   {
@@ -2418,8 +2418,8 @@
       ]
     },
     "eval_queries": [
-      "events 表有哪些字段和类型",
-      "Inspect a table schema"
+      "查看 analytics 库中 events 表有哪些字段和类型",
+      "Inspect the schema of table events in database analytics"
     ]
   },
   {
@@ -2491,8 +2491,8 @@
       ]
     },
     "eval_queries": [
-      "预览 events 表前五行数据",
-      "Preview sample rows from a table"
+      "预览 analytics 库中 events 表前 5 行数据",
+      "Preview 5 sample rows from table events in database analytics"
     ]
   },
   {
@@ -2556,8 +2556,8 @@
       "row_count": 1
     },
     "eval_queries": [
-      "用 SQL 统计 events 总行数",
-      "Run a read only SQL query"
+      "在 analytics 库运行只读 SQL `SELECT COUNT(*) FROM events` 统计总行数",
+      "Run read-only SQL `SELECT COUNT(*) FROM events` on database analytics"
     ]
   },
   {
@@ -2619,8 +2619,8 @@
       }
     },
     "eval_queries": [
-      "分析这条 SQL 的执行计划",
-      "Explain the execution plan of a query"
+      "分析 analytics 库里 `SELECT * FROM events WHERE event_type = 'click'` 的执行计划",
+      "Explain the execution plan of `SELECT * FROM events WHERE event_type = 'click'` on database analytics"
     ]
   },
   {
@@ -2682,8 +2682,8 @@
       ]
     },
     "eval_queries": [
-      "导出 events 表供后续分析",
-      "Export a database table"
+      "导出 analytics 库中的 events 表供后续分析",
+      "Export table events from database analytics"
     ]
   },
   {
@@ -2748,8 +2748,8 @@
       "value": 3200
     },
     "eval_queries": [
-      "统计这周活跃用户指标",
-      "Aggregate a predefined analytics metric"
+      "统计 2026-12-01 到 2026-12-07 的 active_users 活跃用户指标",
+      "Aggregate the active_users metric from 2026-12-01 to 2026-12-07"
     ]
   },
   {
@@ -2804,8 +2804,8 @@
       ]
     },
     "eval_queries": [
-      "看看有哪些保存好的分析查询",
-      "List saved analytical queries"
+      "看看 usage 文件夹下有哪些保存好的分析查询",
+      "List saved analytical queries in folder usage"
     ]
   },
   {
@@ -2861,8 +2861,8 @@
       ]
     },
     "eval_queries": [
-      "打开工具使用分析看板",
-      "Get an analytics dashboard"
+      "打开看板 ops_weekly_kpi 查看工具使用指标",
+      "Get analytics dashboard ops_weekly_kpi"
     ]
   },
   {
@@ -2928,8 +2928,8 @@
       ]
     },
     "eval_queries": [
-      "在知识库里找工具发现设计说明",
-      "Search the indexed knowledge base for tool discovery"
+      "在 engineering 知识库里搜一下“如何发现 MCP 工具”的设计说明",
+      "Search the engineering knowledge base collection for MCP tool discovery"
     ]
   },
   {
@@ -2982,8 +2982,8 @@
       "content": "检索、按需展开、统一调用。"
     },
     "eval_queries": [
-      "展开 kb-doc-01 的全文",
-      "Read a knowledge document by its ID"
+      "展开知识库文档 doc_arch_2026 的全文",
+      "Read knowledge document doc_arch_2026 by its ID"
     ]
   },
   {
@@ -3087,8 +3087,8 @@
       "status": "QUEUED"
     },
     "eval_queries": [
-      "把这份 PDF 加入工程知识库",
-      "Ingest a document into a knowledge collection"
+      "把 /projects/docs/gateway_handbook.pdf 导入到 engineering 知识库集合",
+      "Ingest /projects/docs/gateway_handbook.pdf into the engineering knowledge collection"
     ]
   },
   {
@@ -3138,8 +3138,8 @@
       "status": "DELETED"
     },
     "eval_queries": [
-      "从知识库移除过期文档",
-      "Delete a document from the search index"
+      "从知识库索引里移除过期文档 doc_legacy_2024",
+      "Delete document doc_legacy_2024 from the knowledge search index"
     ]
   },
   {
@@ -3190,8 +3190,8 @@
       "next": "调用结果统一治理。"
     },
     "eval_queries": [
-      "补充这个检索片段前后上下文",
-      "Get neighboring chunks around a retrieved passage"
+      "补充知识片段 chk_8821 的前后相邻段落上下文",
+      "Get neighboring chunks around retrieved chunk chk_8821"
     ]
   },
   {
@@ -3243,8 +3243,8 @@
       "resource_ref": "mock://guide.pdf"
     },
     "eval_queries": [
-      "这条引用对应文档哪一页",
-      "Resolve a citation to its document source"
+      "核查引用 ref_3091 对应的文档出处和页码",
+      "Resolve citation ref_3091 to its document source and page"
     ]
   },
   {
@@ -3304,7 +3304,7 @@
       ]
     },
     "eval_queries": [
-      "查找 Agent 工具检索相关论文",
+      "查找关于 Agent 工具检索的学术论文",
       "Find research papers about agent tool retrieval"
     ]
   },
@@ -3357,8 +3357,8 @@
       "year": 2026
     },
     "eval_queries": [
-      "查看 paper-01 的摘要和作者",
-      "Get metadata for a known research paper"
+      "查看论文 arxiv:2405.09876 的摘要和作者信息",
+      "Get metadata and abstract for research paper arxiv:2405.09876"
     ]
   },
   {
@@ -3413,8 +3413,8 @@
       ]
     },
     "eval_queries": [
-      "这篇论文引用了哪些文献",
-      "List references cited by a paper"
+      "列出论文 arxiv:2405.09876 引用了哪些参考文献",
+      "List references cited by paper arxiv:2405.09876"
     ]
   },
   {
@@ -3469,8 +3469,8 @@
       ]
     },
     "eval_queries": [
-      "哪些后续论文引用了它",
-      "Find papers that cite this study"
+      "查一下有哪些后续论文引用了 arxiv:2405.09876",
+      "Find subsequent papers that cite arxiv:2405.09876"
     ]
   },
   {
@@ -3527,8 +3527,8 @@
       ]
     },
     "eval_queries": [
-      "在本租户私有知识库查项目方案",
-      "Search this tenant's private collection"
+      "在本租户私有知识库检索“项目方案”",
+      "Search this tenant's private collection for project plan"
     ]
   },
   {
@@ -3592,8 +3592,8 @@
       ]
     },
     "eval_queries": [
-      "找工程频道讨论架构评审的聊天",
-      "Search team chat messages"
+      "在 engineering 频道找讨论“架构评审”的聊天记录",
+      "Search team chat messages about architecture review in channel engineering"
     ]
   },
   {
@@ -3651,8 +3651,8 @@
       "status": "SENT"
     },
     "eval_queries": [
-      "在工程频道通知评审开始",
-      "Send a message to a team channel"
+      "在 engineering 频道发一条消息：架构评审 10 分钟后开始",
+      "Send message 'Architecture review starts in 10 minutes' to channel engineering"
     ]
   },
   {
@@ -3756,8 +3756,8 @@
       ]
     },
     "eval_queries": [
-      "在邮箱找架构评审邀请邮件",
-      "Search emails about an architecture review"
+      "在邮箱搜索主题包含“架构评审”的邀请邮件",
+      "Search emails with subject architecture review"
     ]
   },
   {
@@ -3809,8 +3809,8 @@
       "attachments": []
     },
     "eval_queries": [
-      "打开 mail-01 看完整邮件",
-      "Read an email by message ID"
+      "打开邮件 msg_94812 查看完整正文",
+      "Read email msg_94812 by message ID"
     ]
   },
   {
@@ -3884,8 +3884,8 @@
       "status": "DRAFT"
     },
     "eval_queries": [
-      "写一封评审邀请先存邮件草稿",
-      "Create an unsent email draft"
+      "给 lin@acme.io 写一封主题为“周三架构评审”、正文为“请准时参加下午两点的评审会”的邮件草稿，先别发送",
+      "Create an unsent email draft to lin@acme.io with subject 'Architecture Review' and body 'Please join the 2 PM review meeting.'"
     ]
   },
   {
@@ -3938,8 +3938,8 @@
       "status": "SENT"
     },
     "eval_queries": [
-      "发送草稿 draft-01",
-      "Send an existing email draft"
+      "把邮件草稿 drf_20261209 发送出去",
+      "Send existing email draft drf_20261209"
     ]
   },
   {
@@ -3991,8 +3991,8 @@
       "revision": "r1"
     },
     "eval_queries": [
-      "打开协作空间评审纪要",
-      "Read a shared workspace document"
+      "打开协作云文档 wiki_q4_minutes 查看评审纪要",
+      "Read shared workspace document wiki_q4_minutes"
     ]
   },
   {
@@ -4057,8 +4057,8 @@
       "status": "UPDATED"
     },
     "eval_queries": [
-      "更新共享评审纪要正文",
-      "Update a shared document at a known revision"
+      "把协作云文档 wiki_q4_minutes（当前版本 v3）的正文更新为“已确认上线窗口为周五晚 10 点”",
+      "Update shared document wiki_q4_minutes at revision v3 with content 'Release window confirmed for Friday 10 PM'"
     ]
   },
   {
@@ -4116,8 +4116,8 @@
       ]
     },
     "eval_queries": [
-      "查团队看板评审准备任务进度",
-      "Search team project tasks"
+      "查团队看板“评审准备”任务的进度",
+      "Search team project tasks for review preparation"
     ]
   },
   {
@@ -4186,8 +4186,8 @@
       ]
     },
     "eval_queries": [
-      "看看主要日历是否可用",
-      "Inspect available calendar identifiers"
+      "看看 primary 主要日历是否可用",
+      "Inspect availability of the primary calendar identifier"
     ]
   },
   {
@@ -4259,8 +4259,8 @@
       ]
     },
     "eval_queries": [
-      "查看明天的日历事件",
-      "List calendar events in a date range"
+      "查看 primary 日历 2026-12-10 到 2026-12-11 的日程事件",
+      "List events on calendar primary from 2026-12-10 to 2026-12-11"
     ]
   },
   {
@@ -4314,8 +4314,8 @@
       ]
     },
     "eval_queries": [
-      "查看 event-01 的会议详情",
-      "Get details of a known calendar event"
+      "查看日程事件 evt_20261210_01 的会议详情",
+      "Get details of calendar event evt_20261210_01"
     ]
   },
   {
@@ -4393,8 +4393,8 @@
       ]
     },
     "eval_queries": [
-      "查明天上午什么时候有空开会",
-      "Check calendar availability without event details"
+      "查 primary 日历在 2026-12-10 09:00 到 18:00（+08:00）的忙闲空档",
+      "Check free/busy availability on calendar primary from 2026-12-10T09:00:00+08:00 to 2026-12-10T18:00:00+08:00"
     ]
   },
   {
@@ -4468,8 +4468,8 @@
       "status": "CREATED"
     },
     "eval_queries": [
-      "安排明天十点到十一点评审会议",
-      "Create a calendar meeting with start and end times"
+      "在 primary 日历安排 2026-12-10 10:00 到 11:00（+08:00）的“架构评审”会议",
+      "Create a calendar meeting 'Architecture Review' on primary from 2026-12-10T10:00:00+08:00 to 2026-12-10T11:00:00+08:00"
     ]
   },
   {
@@ -4519,8 +4519,8 @@
       "status": "CANCELLED"
     },
     "eval_queries": [
-      "取消 event-01 的会议安排",
-      "Cancel a known calendar event"
+      "取消日程事件 evt_20261210_01 的会议安排",
+      "Cancel calendar event evt_20261210_01"
     ]
   },
   {
@@ -4580,8 +4580,8 @@
       "status": "OPEN"
     },
     "eval_queries": [
-      "加一个明天截止的准备材料待办",
-      "Create a personal task with a due date"
+      "创建一个标题为“准备评审材料”、截止日期为 2026-12-10 的个人待办",
+      "Create a personal task 'Prepare review materials' due on 2026-12-10"
     ]
   },
   {
@@ -4631,8 +4631,8 @@
       "status": "COMPLETED"
     },
     "eval_queries": [
-      "把 todo-01 标记完成",
-      "Mark a personal task complete"
+      "把个人待办 task_20261209_03 标记为完成",
+      "Mark personal task task_20261209_03 as complete"
     ]
   },
   {
@@ -4695,8 +4695,8 @@
       ]
     },
     "eval_queries": [
-      "识别这张扫描图里的文字",
-      "Extract text from an image with OCR"
+      "识别扫描图片 receipt_202612.png 里的文字",
+      "Extract text from image receipt_202612.png with OCR"
     ]
   },
   {
@@ -4748,8 +4748,8 @@
       "caption": "包含检索、网关和工具节点的流程图。"
     },
     "eval_queries": [
-      "描述这张图片画了什么",
-      "Describe the scene in an image"
+      "描述图片 system_arch_v2.png 画了什么内容和布局",
+      "Describe the scene and layout in image system_arch_v2.png"
     ]
   },
   {
@@ -4811,8 +4811,8 @@
       "image_ref": "mock://generated/lake.png"
     },
     "eval_queries": [
-      "生成一张山间湖泊风景图",
-      "Generate a new landscape image"
+      "按横版 landscape 尺寸生成一张“晨雾中的山间湖泊”风景图",
+      "Generate a new landscape image of a misty mountain lake"
     ]
   },
   {
@@ -4918,8 +4918,8 @@
       "image_ref": "mock://edited/photo.png"
     },
     "eval_queries": [
-      "修改图片指定区域背景",
-      "Edit a selected region of an existing image"
+      "编辑图片 banner_home.png 中坐标 (x=10, y=20, 宽 300, 高 150) 的区域，把背景改成浅蓝色",
+      "Edit region (x=10, y=20, width=300, height=150) of banner_home.png to change the background to light blue"
     ]
   },
   {
@@ -4979,8 +4979,8 @@
       ]
     },
     "eval_queries": [
-      "把会议录音转成原文文字",
-      "Transcribe audio in its original language"
+      "把会议录音 weekly_sync_1209.wav 转录成原语言文字",
+      "Transcribe audio weekly_sync_1209.wav in its original language"
     ]
   },
   {
@@ -5045,8 +5045,8 @@
       "target_language": "en"
     },
     "eval_queries": [
-      "把中文录音翻译成英语",
-      "Translate audio speech into English"
+      "把中文录音 weekly_sync_1209.wav 翻译成英语 en",
+      "Translate audio weekly_sync_1209.wav into English (en)"
     ]
   },
   {
@@ -5102,8 +5102,8 @@
       ]
     },
     "eval_queries": [
-      "提取这段视频的字幕",
-      "Transcribe speech from a video"
+      "提取视频 product_walkthrough.mp4 的语音字幕",
+      "Transcribe speech subtitles from video product_walkthrough.mp4"
     ]
   },
   {
@@ -5166,8 +5166,8 @@
       "duration_seconds": 3.0
     },
     "eval_queries": [
-      "把欢迎词转成语音",
-      "Convert text to speech"
+      "用 neutral 音色把“欢迎参加本次产品发布会”转成语音",
+      "Convert text 'Welcome to the product launch' to speech with neutral voice"
     ]
   },
   {
@@ -5220,8 +5220,8 @@
       "longitude": 114.0579
     },
     "eval_queries": [
-      "把深圳市民中心地址转成坐标",
-      "Geocode an address into coordinates"
+      "把深圳市民中心地址转成经纬度坐标",
+      "Geocode the address 'Shenzhen Civic Center' into coordinates"
     ]
   },
   {
@@ -5280,8 +5280,8 @@
       "address": "深圳市福田区市民中心附近"
     },
     "eval_queries": [
-      "这个经纬度对应什么地址",
-      "Reverse geocode coordinates to an address"
+      "把经纬度 (31.2397, 121.4998) 反向解析为可读地址",
+      "Reverse geocode coordinates (31.2397, 121.4998) to an address"
     ]
   },
   {
@@ -5343,8 +5343,8 @@
       ]
     },
     "eval_queries": [
-      "搜索深圳的图书馆地点",
-      "Search for named places in a city"
+      "在深圳搜索名为“图书馆”的地点",
+      "Search for places named library in Shenzhen"
     ]
   },
   {
@@ -5415,8 +5415,8 @@
       ]
     },
     "eval_queries": [
-      "查附近一公里的咖啡店",
-      "Find cafes near a location"
+      "查坐标 31.2397,121.4998 附近 1000 米内的咖啡店（cafe）",
+      "Find cafes within 1000 meters of 31.2397,121.4998"
     ]
   },
   {
@@ -5468,8 +5468,8 @@
       "address": "深圳市福田区"
     },
     "eval_queries": [
-      "看看 place-01 的营业时间",
-      "Get details and hours for a known place"
+      "看看地点 poi_sz_lib_01 的营业时间和地址",
+      "Get details and opening hours for place poi_sz_lib_01"
     ]
   },
   {
@@ -5530,8 +5530,8 @@
       "mode": "driving"
     },
     "eval_queries": [
-      "开车从深圳北站到图书馆要多久",
-      "Plan a driving route between two places"
+      "开车从深圳北站到深圳图书馆要多久",
+      "Plan a driving route from Shenzhen North Station to Shenzhen Library"
     ]
   },
   {
@@ -5595,8 +5595,8 @@
       "mode": "transit"
     },
     "eval_queries": [
-      "坐地铁从深圳北站到图书馆怎么走",
-      "Plan a public transit route with transfers"
+      "坐地铁公交从深圳北站到深圳图书馆怎么走",
+      "Plan a public transit route from Shenzhen North Station to Shenzhen Library"
     ]
   },
   {
@@ -5674,8 +5674,8 @@
       ]
     },
     "eval_queries": [
-      "比较多个起点到目的地的距离矩阵",
-      "Compute a travel distance matrix"
+      "计算从深圳北站、福田站到深圳图书馆、市民中心的距离与耗时矩阵",
+      "Compute a travel distance matrix from Shenzhen North Station to Shenzhen Library and Civic Center"
     ]
   },
   {
@@ -5684,7 +5684,7 @@
     "domain": "ops",
     "source_profile": "ops_monitoring",
     "action": "read",
-    "description": "读取服务健康状态和实例数量；适合可用性检查，重启操作使用运维写工具。",
+    "description": "读取线上运维服务健康状态和实例数量；适合服务可用性检查，重启操作使用运维写工具。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -5692,7 +5692,7 @@
       "properties": {
         "service": {
           "type": "string",
-          "description": "服务名",
+          "description": "运维服务名",
           "minLength": 1
         }
       },
@@ -5728,8 +5728,8 @@
       "replicas": 2
     },
     "eval_queries": [
-      "检查 search-api 是否健康",
-      "Get service health and replica status"
+      "检查 search-api 运维服务是否健康",
+      "Get health and replica status for service search-api"
     ]
   },
   {
@@ -5738,7 +5738,7 @@
     "domain": "ops",
     "source_profile": "ops_monitoring",
     "action": "read",
-    "description": "查询数值型监控时间序列；适合延迟与错误率分析，逐条日志文本使用日志搜索。",
+    "description": "查询运维服务数值型监控时间序列；适合延迟与错误率分析，逐条日志文本使用日志搜索。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -5746,7 +5746,7 @@
       "properties": {
         "service": {
           "type": "string",
-          "description": "服务名",
+          "description": "运维服务名",
           "minLength": 1
         },
         "metric": {
@@ -5801,8 +5801,8 @@
       ]
     },
     "eval_queries": [
-      "看 search-api 半小时 P95 延迟",
-      "Query service latency metrics"
+      "查询 search-api 最近 30 分钟的 latency_p95 监控延迟指标",
+      "Query latency_p95 metrics for service search-api over the last 30 minutes"
     ]
   },
   {
@@ -5811,7 +5811,7 @@
     "domain": "ops",
     "source_profile": "ops_monitoring",
     "action": "read",
-    "description": "按服务和关键词检索日志文本；适合异常排查，数值监控趋势使用指标查询。",
+    "description": "按运维服务和关键词检索日志文本；适合线上异常排查，数值监控趋势使用指标查询。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -5819,7 +5819,7 @@
       "properties": {
         "service": {
           "type": "string",
-          "description": "服务名",
+          "description": "运维服务名",
           "minLength": 1
         },
         "query": {
@@ -5867,8 +5867,8 @@
       ]
     },
     "eval_queries": [
-      "查 search-api 超时错误日志",
-      "Search service logs for timeout errors"
+      "查 search-api 包含 timeout 关键词的错误日志",
+      "Search logs of service search-api for timeout errors"
     ]
   },
   {
@@ -5927,8 +5927,8 @@
       ]
     },
     "eval_queries": [
-      "展开 mock-trace-01 的调用链",
-      "Get distributed trace spans by ID"
+      "展开请求链路 tr_9f8a7c6b5e4d 的调用跨度与耗时",
+      "Get distributed trace spans for tr_9f8a7c6b5e4d"
     ]
   },
   {
@@ -5937,7 +5937,7 @@
     "domain": "ops",
     "source_profile": "ops_monitoring",
     "action": "read",
-    "description": "列出服务活跃告警和严重程度；适合查看故障提示，不修改告警规则。",
+    "description": "列出运维服务活跃告警和严重程度；适合查看故障提示，不修改告警规则。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -5945,7 +5945,7 @@
       "properties": {
         "service": {
           "type": "string",
-          "description": "服务名",
+          "description": "运维服务名",
           "minLength": 1
         }
       },
@@ -5983,8 +5983,8 @@
       ]
     },
     "eval_queries": [
-      "看看 search-api 当前有哪些告警",
-      "List active monitoring alerts"
+      "看看 search-api 当前有哪些活跃告警",
+      "List active monitoring alerts for service search-api"
     ]
   },
   {
@@ -5993,7 +5993,7 @@
     "domain": "ops",
     "source_profile": "ops_runtime",
     "action": "write",
-    "description": "重启指定环境中的服务并返回任务状态；适合运维处置，需要 ops 角色，查看健康使用状态查询。",
+    "description": "重启指定环境中的运维服务并返回任务状态；适合运维处置，需要 ops 角色，查看健康使用状态查询。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -6001,7 +6001,7 @@
       "properties": {
         "service": {
           "type": "string",
-          "description": "服务名",
+          "description": "运维服务名",
           "minLength": 1
         },
         "environment": {
@@ -6048,8 +6048,8 @@
       "operation_id": "restart-01"
     },
     "eval_queries": [
-      "重启 staging 环境的 search-api",
-      "Restart a service in the staging environment"
+      "重启 staging 环境的 search-api 服务",
+      "Restart service search-api in the staging environment"
     ]
   },
   {
@@ -6058,7 +6058,7 @@
     "domain": "ops",
     "source_profile": "ops_runtime",
     "action": "read",
-    "description": "查询部署任务状态；本夹具固定抛出模拟下游异常，用于验证错误透传和失败记录。",
+    "description": "查询运维部署任务状态；本夹具固定抛出模拟下游异常，用于验证错误透传和失败记录。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -6099,8 +6099,8 @@
       "error_code": "MOCK_DOWNSTREAM_UNAVAILABLE"
     },
     "eval_queries": [
-      "查询 deploy-unavailable 部署进度",
-      "Get the status of a deployment"
+      "查询部署单 deploy-20261209-01 的当前进度",
+      "Get the status of deployment deploy-20261209-01"
     ]
   },
   {
@@ -6109,7 +6109,7 @@
     "domain": "ops",
     "source_profile": "ops_runtime",
     "action": "read",
-    "description": "读取服务公开运行配置；适合排查环境设置，仅含模拟非敏感值，需要 ops 角色。",
+    "description": "读取运维服务公开运行配置；适合排查环境设置，仅含模拟非敏感值，需要 ops 角色。",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -6117,7 +6117,7 @@
       "properties": {
         "service": {
           "type": "string",
-          "description": "服务名",
+          "description": "运维服务名",
           "minLength": 1
         },
         "key": {
@@ -6157,8 +6157,8 @@
       "value": 30
     },
     "eval_queries": [
-      "查看 search-api 的超时配置",
-      "Read a non secret service configuration value"
+      "查看 search-api 的 request_timeout_seconds 超时配置项",
+      "Read non-secret configuration key request_timeout_seconds for service search-api"
     ]
   }
 ]

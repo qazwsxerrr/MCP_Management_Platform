@@ -35,15 +35,46 @@ def test_identifier_splitting_category_aliases_and_synonym_expansion() -> None:
     assert normalize_category("本地文件", synonyms) == "files"
     assert normalize_category("DB", synonyms) == "database"
     assert normalize_category("文档库", synonyms) == "knowledge"
+    assert normalize_category("代码仓库", synonyms) == "code"
+    assert normalize_category("运维服务", synonyms) == "ops"
+    assert normalize_category("仓库", synonyms) == "仓库"
+    assert normalize_category("服务", synonyms) == "服务"
     assert normalize_category("   ", synonyms) is None
     assert normalize_category("unknown_domain", synonyms) == "unknown_domain"
 
-    tokens = tokenize_text("查一下仓库最近的 PR diff 和 OCR 图片", synonyms, expand_synonyms=True)
-    assert "pr" in tokens
-    assert "pull" in tokens
-    assert "diff" in tokens
-    assert "ocr" in tokens
-    assert "image" in tokens
+    # 正例：缩写与复合短语单向扩展实际命中
+    tokens_pos = tokenize_text(
+        "查一下代码仓库最近的 PR、拉取请求、Git 提交，顺便做文字识别和运维服务排查",
+        synonyms,
+        expand_synonyms=True,
+    )
+    assert "repo" in tokens_pos
+    assert "repository" in tokens_pos
+    assert "pull" in tokens_pos
+    assert "request" in tokens_pos
+    assert "commit" in tokens_pos
+    assert "ocr" in tokens_pos
+    assert "ops" in tokens_pos
+    assert "service" in tokens_pos
+
+    # 反例：单向映射不反向污染，且多义泛词保留原词、不扩到无关研发/运维词
+    tokens_oos = tokenize_text(
+        "查询仓库商品库存、查看商品目录、提交请假审批表单并联系售后服务",
+        synonyms,
+        expand_synonyms=True,
+    )
+    assert "仓库" in tokens_oos
+    assert "目录" in tokens_oos
+    assert "提交" in tokens_oos
+    assert "服务" in tokens_oos
+    for noisy in ("repo", "repository", "list", "commit", "commits", "ops", "service"):
+        assert noisy not in tokens_oos
+
+    # 单向验证：英文目标词不反向扩展为中文短语
+    tokens_reverse = tokenize_text("list request service", synonyms, expand_synonyms=True)
+    assert "目录" not in tokens_reverse
+    assert "拉取请求" not in tokens_reverse
+    assert "运维服务" not in tokens_reverse
 
 
 def test_rrf_fusion_prefers_dual_path_overlap() -> None:
@@ -91,8 +122,8 @@ def test_mild_bonus_breaks_ties_without_overriding_strong_semantic_winner() -> N
         default_top_k=5,
         min_rerank_score=0.25,
         relative_cutoff_ratio=0.40,
-        action_match_bonus=0.03,
-        category_match_bonus=0.03,
+        action_match_bonus=0.25,
+        category_match_bonus=0.25,
         enable_mmr=False,
     )
     # 场景 1：AI 误传 category="files"，但 knowledge_search 语义分明显更高，依然排第一
@@ -128,6 +159,8 @@ def test_mild_bonus_breaks_ties_without_overriding_strong_semantic_winner() -> N
     assert [c["tool_name"] for c in selected] == ["knowledge_search", "files_search"]
     by_name = {d["tool_name"]: d for d in all_diags}
     assert by_name["long_tail_noise"]["drop_reason"] == "relative_drop_cutoff"
+    # Logit 空间偏置严格落在 (0, 1) 内，不产生顶部 1.0 截断
+    assert 0.90 < by_name["knowledge_search"]["adjusted_score"] < 1.0
 
     # 场景 2：语义分接近（0.81 vs 0.80）时，category_match_bonus 作为可控平局打破器生效
     candidates_tie = [
@@ -152,6 +185,32 @@ def test_mild_bonus_breaks_ties_without_overriding_strong_semantic_winner() -> N
         candidates_tie, norm_action="read", canonical_category="knowledge", policy=policy
     )
     assert [c["tool_name"] for c in selected_tie] == ["knowledge_search", "web_search"]
+
+    # 场景 3：低分段不暴力放大（0.02 命中双偏置 +0.50 后仍 < 0.04，而非固定加法放大数倍）
+    low_policy = GatewayPolicyConfig(
+        default_top_k=5,
+        min_rerank_score=0.01,
+        relative_cutoff_ratio=0.05,
+        action_match_bonus=0.25,
+        category_match_bonus=0.25,
+        enable_mmr=False,
+    )
+    selected_low, _ = filter_and_rank_reranked_candidates(
+        [
+            {
+                "tool_name": "low_candidate",
+                "domain": "files",
+                "action": "read",
+                "rerank_score": 0.02,
+                "rrf_score": 0.01,
+                "embedding": np.array([1.0, 0.0], dtype=np.float32),
+            }
+        ],
+        norm_action="read",
+        canonical_category="files",
+        policy=low_policy,
+    )
+    assert 0.02 < selected_low[0]["adjusted_score"] < 0.04
 
 
 def test_mmr_promotes_diverse_candidate_over_near_duplicate() -> None:

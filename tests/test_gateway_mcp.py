@@ -316,3 +316,61 @@ async def test_tool_toggle_and_downstream_error_are_visible(gateway_server):
                 {"tool_name": "ops_deployment_status", "args": {"deployment_id": "deploy-unavailable"}},
                 raise_on_error=True,
             )
+
+
+@pytest.mark.asyncio
+async def test_describe_tool_accepts_stringified_sections_and_rejects_invalid(gateway_server):
+    async with _make_gateway_client(gateway_server) as client:
+        # 1. JSON 数组字符串（Qwen3.8-27B 常见序列化形态）
+        res_json_list = (
+            await client.call_tool(
+                "describe_tool",
+                {"tool_name": "files_share_link_create", "sections": '["schema", "examples"]'},
+                raise_on_error=True,
+            )
+        ).data
+        assert res_json_list["ok"] is True
+        assert set(res_json_list["sections"]) == {"schema", "examples"}
+
+        # 2. 逗号分隔字符串
+        res_csv = (
+            await client.call_tool(
+                "describe_tool",
+                {"tool_name": "files_share_link_create", "sections": "schema, constraints"},
+                raise_on_error=True,
+            )
+        ).data
+        assert res_csv["ok"] is True
+        assert set(res_csv["sections"]) == {"schema", "constraints"}
+
+        # 3. JSON 单值字符串
+        res_single = (
+            await client.call_tool(
+                "describe_tool",
+                {"tool_name": "files_share_link_create", "sections": '"schema"'},
+                raise_on_error=True,
+            )
+        ).data
+        assert res_single["ok"] is True
+        assert set(res_single["sections"]) == {"schema"}
+
+        # 4. 空白或 "null" 回落到默认 enums + constraints
+        for empty_val in ("   ", "null"):
+            res_empty = (
+                await client.call_tool(
+                    "describe_tool",
+                    {"tool_name": "calendar_calendars_list", "sections": empty_val},
+                    raise_on_error=True,
+                )
+            ).data
+            assert res_empty["ok"] is True
+            assert set(res_empty["sections"]) == {"enums", "constraints"}
+
+        # 5. 非法枚举值（无论数组还是字符串形式）仍被严格拒绝
+        for bad_val in ('["invalid_section"]', "invalid_section", '["schema"'):
+            with pytest.raises(ToolError):
+                await client.call_tool(
+                    "describe_tool",
+                    {"tool_name": "files_share_link_create", "sections": bad_val},
+                    raise_on_error=True,
+                )

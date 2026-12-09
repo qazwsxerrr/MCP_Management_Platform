@@ -7,14 +7,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Annotated, Any
 
 from fastmcp import FastMCP
 from fastmcp.dependencies import CurrentContext, CurrentHeaders, Depends
 from fastmcp.server.context import Context
 from loguru import logger
+from pydantic import BeforeValidator
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -31,6 +33,28 @@ from config.settings import get_settings
 from gateway.retriever import ActionFilter, DescribeSection, RequestIdentity
 from gateway.service import GatewayService
 from scripts.seed_database import ensure_tables
+
+
+def _coerce_describe_sections(value: Any) -> Any:
+    """兼容部分模型将 describe_tool.sections 序列化为 JSON 字符串或逗号分隔字符串。"""
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if not text or text.lower() == "null":
+        return None
+    if text.startswith("[") or text.startswith('"'):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            return value
+        if isinstance(parsed, str):
+            text = parsed.strip()
+            return [text] if text else None
+        return parsed
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+DescribeSectionsParam = Annotated[list[DescribeSection] | None, BeforeValidator(_coerce_describe_sections)]
 
 
 def _current_identity(headers: dict[str, str] = CurrentHeaders()) -> RequestIdentity:
@@ -121,7 +145,7 @@ def create_gateway_mcp() -> FastMCP:
     @mcp.tool(name="describe_tool")
     async def describe_tool(
         tool_name: str,
-        sections: list[DescribeSection] | None = None,
+        sections: DescribeSectionsParam = None,
         identity: RequestIdentity = Depends(_current_identity),
         service: GatewayService = Depends(_current_service),
     ) -> dict[str, Any]:
