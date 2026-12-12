@@ -25,9 +25,13 @@ from backend.control.api.jobs import GovernanceJobManager, JobConflictError
 from backend.control.api.routes_chat import format_call_log_row
 from backend.control.api.routes_governance import _BASELINES_DIR, _EVAL_SETS_DIR, _resolve_readable_file, _sanitize_stem
 from backend.control.onboarding import ParamPatch, RewrittenToolDescription, normalize_tool_metadata
-from backend.control.registry import upsert_server_in_yaml_and_db
+from backend.control.registry import upsert_server_in_db
 from backend.control.release import rollback_index_version
-from backend.core.database import get_active_index_version
+from backend.core.database import (
+    get_active_index_version,
+    get_prev_index_version,
+    resync_runtime_state_to_redis,
+)
 from backend.core.server_registry import MCPServerConfig
 from backend.core.settings import PROJECT_ROOT, get_settings
 
@@ -38,12 +42,19 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-async def _start_temp_mcp(mcp: FastMCP) -> tuple[uvicorn.Server, asyncio.Task[None], int]:
+async def _start_temp_mcp(mcp: FastMCP, *, timeout_sec: float = 15.0) -> tuple[uvicorn.Server, asyncio.Task[None], int]:
     port = _free_port()
     app = mcp.http_app(path="/mcp", stateless_http=True)
     uv_server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     task = asyncio.create_task(uv_server.serve())
+    deadline = asyncio.get_running_loop().time() + timeout_sec
     while not uv_server.started:
+        if task.done():
+            exc = task.exception() if not task.cancelled() else RuntimeError("serve task cancelled")
+            raise RuntimeError(f"临时 MCP 服务启动失败 (port={port}): {exc!r}") from exc
+        if asyncio.get_running_loop().time() >= deadline:
+            uv_server.should_exit = True
+            raise TimeoutError(f"等待临时 MCP 服务就绪超时 (port={port})")
         await asyncio.sleep(0.05)
     return uv_server, task, port
 
@@ -119,9 +130,9 @@ def test_onboarding_normalization_returns_stripped_fields_and_applied_patches() 
 @pytest.mark.asyncio
 async def test_server_config_validation_and_path_safety() -> None:
     with pytest.raises(ValueError):
-        await upsert_server_in_yaml_and_db(None, MCPServerConfig(server_name="../bad", url="http://127.0.0.1:8003/mcp"))  # type: ignore[arg-type]
+        await upsert_server_in_db(None, MCPServerConfig(server_name="../bad", url="http://127.0.0.1:8003/mcp"))  # type: ignore[arg-type]
     with pytest.raises(ValueError):
-        await upsert_server_in_yaml_and_db(None, MCPServerConfig(server_name="ok_name", url="ftp://127.0.0.1:8003/mcp"))  # type: ignore[arg-type]
+        await upsert_server_in_db(None, MCPServerConfig(server_name="ok_name", url="ftp://127.0.0.1:8003/mcp"))  # type: ignore[arg-type]
 
     assert _sanitize_stem("candidate_ext.json") == "candidate_ext"
     for bad in ("../evil", "a/b", "a\\b", "..", ""):
@@ -299,6 +310,16 @@ async def test_web_api_set_tool_approval_fast_path() -> None:
                 assert snap_detail["require_approval"] is toggled
                 assert snap_detail["roles"] == ["common"]
 
+                # 核实历史快照表 tool_index_snapshot 本身未被运行配置变更篡改
+                async with app.state.ctx.pool.connection() as conn:
+                    raw_snap = await (
+                        await conn.execute(
+                            "SELECT require_approval FROM tool_index_snapshot WHERE index_version = %s AND tool_name = %s;",
+                            (active_ver, tool_name),
+                        )
+                    ).fetchone()
+                assert raw_snap is not None and bool(raw_snap["require_approval"]) is original
+
                 listed = (await client.get("/api/tools", params={"require_approval": toggled})).json()
                 assert any(t["tool_name"] == tool_name for t in listed["tools"])
 
@@ -352,20 +373,21 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
 
     uv_server, serve_task, port = await _start_temp_mcp(tp_mcp)
 
-    tmp_yaml = tmp_path / "mcp_servers.yaml"
-    shutil.copy2(settings.mcp_servers_config_path, tmp_yaml)
+    yaml_before = settings.mcp_servers_config_path.read_text(encoding="utf-8")
     extra_cache = tmp_path / "extra_search_inputs_cache.json"
     baseline_file = (_BASELINES_DIR / f"{baseline_name}.json").resolve()
     eval_set_file = (_EVAL_SETS_DIR / f"{eval_set_name}.json").resolve()
 
-    app = create_web_api_app(servers_config_path=tmp_yaml, extra_cache_path=extra_cache)
+    app = create_web_api_app(extra_cache_path=extra_cache)
     created_versions: list[str] = []
     original_active: str | None = None
+    original_prev: str | None = None
 
     try:
         async with app.router.lifespan_context(app):
             ctx = app.state.ctx
-            original_active = await get_active_index_version(ctx.redis)
+            original_active = await get_active_index_version(ctx.pool, ctx.redis)
+            original_prev = await get_prev_index_version(ctx.pool, ctx.redis)
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://testserver", timeout=120.0) as client:
                 # 1. 系统状态与服务列表
@@ -376,7 +398,7 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
                 assert st_data["dependencies"]["redis"] is True
                 assert st_data["active_index_version"] == original_active
 
-                # 2. 注册临时下游服务（写入隔离 YAML 并同步 PG）
+                # 2. 注册临时下游服务（仅写 PostgreSQL，绝不写回 mcp_servers.yaml）
                 up = await client.put(
                     f"/api/servers/{server_name}",
                     json={
@@ -389,7 +411,8 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
                     },
                 )
                 assert up.status_code == 200
-                assert server_name in tmp_yaml.read_text(encoding="utf-8")
+                assert settings.mcp_servers_config_path.read_text(encoding="utf-8") == yaml_before
+                assert server_name not in yaml_before
 
                 srvs = await client.get("/api/servers")
                 assert srvs.status_code == 200
@@ -567,17 +590,26 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
         pool = await create_pg_pool(settings)
         redis_client = await create_redis_client(settings)
         try:
-            if original_active and await get_active_index_version(redis_client) != original_active:
+            if original_active and await get_active_index_version(pool, redis_client) != original_active:
                 await rollback_index_version(original_active, pool=pool, redis_client=redis_client)
             async with pool.connection() as conn:
                 async with conn.transaction():
                     if created_versions:
                         await conn.execute(
+                            "DELETE FROM published_index_version WHERE index_version = ANY(%s::text[]);",
+                            (created_versions,),
+                        )
+                        await conn.execute(
                             "DELETE FROM tool_index_snapshot WHERE index_version = ANY(%s::text[]);",
                             (created_versions,),
                         )
+                    await conn.execute(
+                        "UPDATE gateway_runtime_state SET prev_index_version = %s, updated_at = NOW() WHERE id = 1;",
+                        (original_prev,),
+                    )
                     await conn.execute("DELETE FROM policy WHERE tool_name = ANY(%s::text[]);", ([bad_tool, good_tool],))
                     await conn.execute("DELETE FROM mcp_server WHERE server_name = %s;", (server_name,))
+            await resync_runtime_state_to_redis(pool, redis_client)
         finally:
             await redis_client.aclose()
             await pool.close()

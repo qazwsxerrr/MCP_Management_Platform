@@ -26,7 +26,7 @@ from pgvector import Vector
 from psycopg_pool import AsyncConnectionPool
 from rank_bm25 import BM25Okapi
 
-from backend.core.database import get_active_index_version, get_registry_version
+from backend.core.database import get_runtime_state
 from backend.core.server_registry import GatewayPolicyConfig
 from backend.core.settings import get_settings
 from backend.gateway.auth import DEFAULT_TENANT_ID
@@ -520,7 +520,7 @@ class ToolRetriever:
         self.metadata_cache = metadata_cache or MetadataLocalCache(ttl_sec=policy.meta_cache_ttl_sec)
         self._snapshot_version: tuple[str, str] | None = None
         self._corpus_snapshot: list[_ToolCorpusEntry] = []
-        self._shadow_corpus_cache: dict[str, list[_ToolCorpusEntry]] = {}
+        self._shadow_corpus_cache: dict[tuple[str, str], list[_ToolCorpusEntry]] = {}
         self._snapshot_lock = asyncio.Lock()
 
     async def _load_corpus_entries(
@@ -536,9 +536,14 @@ class ToolRetriever:
                        s_idx.input_schema, s_idx.schema_version, s_idx.embedding
                 FROM tool_index_snapshot s_idx
                 JOIN mcp_server ms ON ms.server_name = s_idx.server_name
+                LEFT JOIN tool_registry t ON t.tool_name = s_idx.tool_name
                 WHERE s_idx.index_version = %s
-                  AND s_idx.is_enabled = TRUE
-                  AND ms.is_enabled = TRUE;
+                  AND s_idx.change_type <> 'disabled'
+                  AND ms.is_enabled = TRUE
+                  AND (
+                      (t.first_published_at IS NOT NULL AND t.is_enabled = TRUE)
+                      OR (t.first_published_at IS NULL AND s_idx.is_enabled = TRUE)
+                  );
             """
         else:
             sql = """
@@ -547,9 +552,10 @@ class ToolRetriever:
                        s_idx.input_schema, s_idx.schema_version, s_idx.embedding
                 FROM tool_index_snapshot s_idx
                 JOIN tool_registry t ON t.tool_name = s_idx.tool_name
-                JOIN mcp_server ms ON ms.server_name = s_idx.server_name
+                JOIN mcp_server ms ON ms.server_name = t.server_name
                 WHERE s_idx.index_version = %s
-                  AND s_idx.is_enabled = TRUE
+                  AND s_idx.change_type <> 'disabled'
+                  AND t.is_published = TRUE
                   AND t.is_enabled = TRUE
                   AND ms.is_enabled = TRUE;
             """
@@ -591,18 +597,24 @@ class ToolRetriever:
     ) -> list[_ToolCorpusEntry]:
         """按版本号懒刷新工具语料快照；影子模式与线上内存快照严格隔离。"""
         if shadow_mode:
-            cached_shadow = self._shadow_corpus_cache.get(index_version)
+            shadow_key = (index_version, registry_version)
+            cached_shadow = self._shadow_corpus_cache.get(shadow_key)
             if cached_shadow is not None:
                 return cached_shadow
             async with self._snapshot_lock:
-                cached_shadow = self._shadow_corpus_cache.get(index_version)
+                cached_shadow = self._shadow_corpus_cache.get(shadow_key)
                 if cached_shadow is not None:
                     return cached_shadow
                 entries = await self._load_corpus_entries(index_version=index_version, shadow_mode=True)
                 if len(self._shadow_corpus_cache) >= 4:
                     self._shadow_corpus_cache.clear()
-                self._shadow_corpus_cache[index_version] = entries
-                logger.info("BM25 影子语料快照已加载 (index_version={}, tools={})", index_version, len(entries))
+                self._shadow_corpus_cache[shadow_key] = entries
+                logger.info(
+                    "BM25 影子语料快照已加载 (index_version={}, registry_version={}, tools={})",
+                    index_version,
+                    registry_version,
+                    len(entries),
+                )
                 return entries
 
         ver_key = (registry_version, index_version)
@@ -668,9 +680,14 @@ class ToolRetriever:
                        1 - (s_idx.embedding <=> %s) AS dense_score
                 FROM tool_index_snapshot s_idx
                 JOIN mcp_server ms ON ms.server_name = s_idx.server_name
+                LEFT JOIN tool_registry t ON t.tool_name = s_idx.tool_name
                 WHERE s_idx.index_version = %s
-                  AND s_idx.is_enabled = TRUE
+                  AND s_idx.change_type <> 'disabled'
                   AND ms.is_enabled = TRUE
+                  AND (
+                      (t.first_published_at IS NOT NULL AND t.is_enabled = TRUE)
+                      OR (t.first_published_at IS NULL AND s_idx.is_enabled = TRUE)
+                  )
                   AND s_idx.tool_name = ANY(%s::text[])
                 ORDER BY s_idx.embedding <=> %s ASC
                 LIMIT %s;
@@ -683,9 +700,10 @@ class ToolRetriever:
                        1 - (s_idx.embedding <=> %s) AS dense_score
                 FROM tool_index_snapshot s_idx
                 JOIN tool_registry t ON t.tool_name = s_idx.tool_name
-                JOIN mcp_server ms ON ms.server_name = s_idx.server_name
+                JOIN mcp_server ms ON ms.server_name = t.server_name
                 WHERE s_idx.index_version = %s
-                  AND s_idx.is_enabled = TRUE
+                  AND s_idx.change_type <> 'disabled'
+                  AND t.is_published = TRUE
                   AND t.is_enabled = TRUE
                   AND ms.is_enabled = TRUE
                   AND s_idx.tool_name = ANY(%s::text[])
@@ -828,11 +846,12 @@ class ToolRetriever:
         canonical_category = normalize_category(raw_cat, self.synonyms)
 
         shadow_mode = bool(index_version and index_version.strip())
+        runtime_state = await get_runtime_state(self.pool, self.redis)
         effective_index_version = (
-            index_version.strip() if shadow_mode else await get_active_index_version(self.redis)
+            index_version.strip() if shadow_mode else runtime_state.active_index_version
         )
         effective_use_cache = False if shadow_mode else use_cache
-        registry_version = await get_registry_version(self.redis)
+        registry_version = str(runtime_state.registry_version)
 
         if shadow_mode:
             effective_perms = await self.policy_engine.resolve_permissions_for_snapshot(
@@ -846,6 +865,7 @@ class ToolRetriever:
                 user_id=identity.user_id,
                 roles=identity.user_roles,
                 tenant_id=identity.tenant_id,
+                runtime_state=runtime_state,
             )
         visible_tools = effective_perms.visible_tools
         cache_key: str | None = None
@@ -1160,9 +1180,14 @@ class ToolRetriever:
                 SELECT s_idx.category, COUNT(*)::int AS tool_count
                 FROM tool_index_snapshot s_idx
                 JOIN mcp_server ms ON ms.server_name = s_idx.server_name
+                LEFT JOIN tool_registry t ON t.tool_name = s_idx.tool_name
                 WHERE s_idx.index_version = %s
-                  AND s_idx.is_enabled = TRUE
+                  AND s_idx.change_type <> 'disabled'
                   AND ms.is_enabled = TRUE
+                  AND (
+                      (t.first_published_at IS NOT NULL AND t.is_enabled = TRUE)
+                      OR (t.first_published_at IS NULL AND s_idx.is_enabled = TRUE)
+                  )
                   AND s_idx.tool_name = ANY(%s::text[])
                 GROUP BY s_idx.category ORDER BY s_idx.category;
             """
@@ -1171,9 +1196,10 @@ class ToolRetriever:
                 SELECT s_idx.category, COUNT(*)::int AS tool_count
                 FROM tool_index_snapshot s_idx
                 JOIN tool_registry t ON t.tool_name = s_idx.tool_name
-                JOIN mcp_server ms ON ms.server_name = s_idx.server_name
+                JOIN mcp_server ms ON ms.server_name = t.server_name
                 WHERE s_idx.index_version = %s
-                  AND s_idx.is_enabled = TRUE
+                  AND s_idx.change_type <> 'disabled'
+                  AND t.is_published = TRUE
                   AND t.is_enabled = TRUE
                   AND ms.is_enabled = TRUE
                   AND s_idx.tool_name = ANY(%s::text[])
@@ -1185,34 +1211,49 @@ class ToolRetriever:
     async def get_visible_tool_record(
         self, tool_name: str, identity: RequestIdentity
     ) -> tuple[dict[str, Any] | None, str | None, bool]:
-        """按工具名查询元数据（优先命中本地 TTLCache），并依据 PolicyEngine 校验启停与可见性。"""
-        registry_version = await get_registry_version(self.redis)
-        rec = self.metadata_cache.get(registry_version, tool_name)
+        """按同一正式版本查询工具定义与最新运行配置（优先命中本地 TTLCache），并依据 PolicyEngine 校验启停与可见性。"""
+        runtime_state = await get_runtime_state(self.pool, self.redis)
+        meta_ver = f"{runtime_state.active_index_version}:{runtime_state.registry_version}"
+        rec = self.metadata_cache.get(meta_ver, tool_name)
         meta_cache_hit = rec is not None
         if rec is None:
             sql = """
-                SELECT t.tool_name, t.server_name, t.category, t.require_approval,
-                       COALESCE(NULLIF(BTRIM(t.description_override), ''), t.description) AS description,
-                       t.input_schema, t.examples, t.constraints,
-                       t.is_enabled AS tool_enabled, t.schema_version, t.cacheable, t.cache_ttl_sec,
+                SELECT t.tool_name,
+                       COALESCE(s_idx.server_name, t.server_name) AS server_name,
+                       COALESCE(s_idx.category, t.category) AS category,
+                       t.require_approval,
+                       COALESCE(s_idx.effective_description, COALESCE(NULLIF(BTRIM(t.description_override), ''), t.description)) AS description,
+                       COALESCE(s_idx.input_schema, t.input_schema) AS input_schema,
+                       COALESCE(s_idx.examples, t.examples) AS examples,
+                       COALESCE(s_idx.constraints, t.constraints) AS constraints,
+                       t.is_published,
+                       (s_idx.tool_name IS NOT NULL) AS in_active_snapshot,
+                       t.is_enabled AS tool_enabled,
+                       COALESCE(s_idx.schema_version, t.schema_version) AS schema_version,
+                       t.cacheable, t.cache_ttl_sec,
                        t.cache_entity_type, t.cache_entity_arg, t.cache_scope,
                        s.is_enabled AS server_enabled, s.transport, s.url, s.timeout_sec
                 FROM tool_registry t
-                JOIN mcp_server s ON s.server_name = t.server_name
+                LEFT JOIN tool_index_snapshot s_idx
+                  ON s_idx.index_version = %s
+                 AND s_idx.tool_name = t.tool_name
+                 AND s_idx.change_type <> 'disabled'
+                JOIN mcp_server s ON s.server_name = COALESCE(s_idx.server_name, t.server_name)
                 WHERE t.tool_name = %s;
             """
             async with self.pool.connection() as conn:
-                rec = await (await conn.execute(sql, (tool_name,))).fetchone()
+                rec = await (await conn.execute(sql, (runtime_state.active_index_version, tool_name))).fetchone()
             if rec is None:
                 return None, "not_found", False
-            self.metadata_cache.set(registry_version, tool_name, rec)
+            self.metadata_cache.set(meta_ver, tool_name, rec)
 
-        if not rec["server_enabled"] or not rec["tool_enabled"]:
+        if not rec["is_published"] or not rec["in_active_snapshot"] or not rec["server_enabled"] or not rec["tool_enabled"]:
             return None, "disabled", meta_cache_hit
         effective = await self.policy_engine.resolve_permissions(
             user_id=identity.user_id,
             roles=identity.user_roles,
             tenant_id=identity.tenant_id,
+            runtime_state=runtime_state,
         )
         if tool_name not in effective.visible_tools:
             return None, "forbidden", meta_cache_hit

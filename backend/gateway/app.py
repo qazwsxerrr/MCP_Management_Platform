@@ -27,6 +27,7 @@ from backend.core.database import (
     create_redis_client,
     create_reranker,
     ensure_selector_event_loop_on_windows,
+    get_runtime_state,
 )
 from backend.core.logging import set_trace_id, setup_logging
 from backend.core.server_registry import get_gateway_policy_config, list_registered_servers
@@ -99,9 +100,8 @@ def create_gateway_mcp() -> FastMCP:
         redis_client = await create_redis_client(settings)
         reranker = create_reranker(settings)
         policy_engine = PolicyEngine(pool, redis_client)
-        reloader = GatewayRuntimeReloader(policy_engine=policy_engine)
+        reloader: GatewayRuntimeReloader | None = None
         try:
-            await reloader.start()
             active_service = GatewayService(
                 pool=pool,
                 redis_client=redis_client,
@@ -110,11 +110,24 @@ def create_gateway_mcp() -> FastMCP:
                 policy=policy_cfg,
                 policy_engine=policy_engine,
             )
-            logger.info("MCP 无状态网关生命周期初始化完成 (rerank_model={})", settings.rerank_model)
+            reloader = GatewayRuntimeReloader(
+                policy_engine=policy_engine,
+                metadata_cache=active_service.metadata_cache,
+            )
+            await reloader.start()
+            runtime_state = await get_runtime_state(pool, redis_client)
+            logger.info(
+                "MCP 无状态网关生命周期初始化完成 (active={}, reg={}, perm={}, rerank_model={})",
+                runtime_state.active_index_version,
+                runtime_state.registry_version,
+                runtime_state.perm_version,
+                settings.rerank_model,
+            )
             yield {"service": active_service}
         finally:
             active_service = None
-            await reloader.stop()
+            if reloader is not None:
+                await reloader.stop()
             await reranker.aclose()
             await redis_client.aclose()
             await pool.close()
@@ -122,6 +135,7 @@ def create_gateway_mcp() -> FastMCP:
 
     verifier = build_jwt_verifier(
         get_settings(),
+        pool_getter=lambda: active_service.pool if active_service is not None else None,
         redis_getter=lambda: active_service.redis if active_service is not None else None,
     )
     mcp = FastMCP(

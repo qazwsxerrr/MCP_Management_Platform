@@ -30,19 +30,17 @@ from backend.control.api.schemas import (
 )
 from backend.control.evaluation.retrieval import run_release_gate
 from backend.control.registry import (
-    delete_server_in_yaml_and_db,
+    delete_server_in_db,
     set_tool_require_approval,
     toggle_tool_enabled,
-    upsert_server_in_yaml_and_db,
+    upsert_server_in_db,
 )
 from backend.control.release import promote_index_version, rollback_index_version
 from backend.control.snapshot import stage_description_override
 from backend.control.sync import stage_server_sync
 from backend.core.database import (
-    get_active_index_version,
-    get_perm_version,
-    get_prev_index_version,
-    get_registry_version,
+    read_runtime_state_from_pg,
+    read_runtime_state_from_redis,
 )
 from backend.core.server_registry import MCPServerConfig, list_registered_servers
 from backend.core.settings import MOCK_FIXTURES_DIR, PROJECT_ROOT
@@ -127,26 +125,44 @@ async def system_status(request: Request) -> dict[str, Any]:
     pg_ok, redis_ok, gw_ok = False, False, False
     errors: dict[str, str] = {}
 
-    try:
-        async with ctx.pool.connection() as conn:
-            await conn.execute("SELECT 1;")
-        pg_ok = True
-    except Exception as exc:
-        errors["postgres"] = f"{type(exc).__name__}: {exc}"
-
     active_ver: str | None = None
     prev_ver: str | None = None
     reg_ver: str | None = None
     perm_ver: str | None = None
+    pg_state = None
+
     try:
-        redis_ok = bool(await ctx.redis.ping())
-        reg_ver = await get_registry_version(ctx.redis)
-        perm_ver = await get_perm_version(ctx.redis)
-        prev_ver = await get_prev_index_version(ctx.redis)
+        async with ctx.pool.connection() as conn:
+            await conn.execute("SELECT 1;")
+        pg_ok = True
         try:
-            active_ver = await get_active_index_version(ctx.redis)
+            pg_state = await read_runtime_state_from_pg(ctx.pool)
+            active_ver = pg_state.active_index_version
+            prev_ver = pg_state.prev_index_version
+            reg_ver = str(pg_state.registry_version)
+            perm_ver = str(pg_state.perm_version)
         except RuntimeError as exc:
             errors["active_index_version"] = str(exc)
+    except Exception as exc:
+        errors["postgres"] = f"{type(exc).__name__}: {exc}"
+
+    redis_state = None
+    mirror_in_sync = False
+    try:
+        redis_ok = bool(await ctx.redis.ping())
+        if redis_ok:
+            redis_state = await read_runtime_state_from_redis(ctx.redis)
+            if pg_ok and pg_state is not None:
+                if redis_state is None:
+                    errors["redis_mirror"] = "Redis 运行版本副本缺失或损坏，与 PostgreSQL 权威状态不一致"
+                elif redis_state != pg_state:
+                    errors["redis_mirror"] = (
+                        f"Redis 副本与 PostgreSQL 权威状态不一致: "
+                        f"PG(active={pg_state.active_index_version}, reg={pg_state.registry_version}, perm={pg_state.perm_version}) != "
+                        f"Redis(active={redis_state.active_index_version}, reg={redis_state.registry_version}, perm={redis_state.perm_version})"
+                    )
+                else:
+                    mirror_in_sync = True
     except Exception as exc:
         errors["redis"] = f"{type(exc).__name__}: {exc}"
 
@@ -161,11 +177,13 @@ async def system_status(request: Request) -> dict[str, Any]:
         errors["gateway"] = f"{type(exc).__name__}: {exc}"
 
     return {
-        "status": "ok" if (pg_ok and redis_ok) else "degraded",
+        "status": "ok" if (pg_ok and redis_ok and mirror_in_sync) else "degraded",
         "active_index_version": active_ver,
         "prev_index_version": prev_ver,
         "registry_version": reg_ver,
         "perm_version": perm_ver,
+        "mirror_in_sync": mirror_in_sync,
+        "redis_mirror": redis_state.to_dict() if redis_state is not None else None,
         "dependencies": {"postgres": pg_ok, "redis": redis_ok, "gateway": gw_ok},
         "errors": errors,
         "models": {
@@ -184,14 +202,12 @@ async def system_status(request: Request) -> dict[str, Any]:
 async def get_servers(request: Request) -> dict[str, Any]:
     ctx = _get_state(request)
     servers = await list_registered_servers(ctx.pool)
-    active_ver = await get_active_index_version(ctx.redis)
-    reg_ver = await get_registry_version(ctx.redis)
-    perm_ver = await get_perm_version(ctx.redis)
+    state = await read_runtime_state_from_pg(ctx.pool)
     return {
         "count": len(servers),
-        "active_index_version": active_ver,
-        "registry_version": reg_ver,
-        "perm_version": perm_ver,
+        "active_index_version": state.active_index_version,
+        "registry_version": str(state.registry_version),
+        "perm_version": str(state.perm_version),
         "servers": servers,
     }
 
@@ -208,22 +224,23 @@ async def upsert_server(server_name: str, req: ServerUpsertRequest, request: Req
         timeout_sec=req.timeout_sec,
         description=req.description,
     )
-    saved = await upsert_server_in_yaml_and_db(ctx.pool, cfg, config_path=ctx.servers_config_path)
+    saved = await upsert_server_in_db(ctx.pool, cfg, redis_client=ctx.redis)
     return {"server": saved.model_dump(mode="json")}
 
 
 @router.delete("/servers/{server_name}")
 async def delete_server(server_name: str, request: Request) -> dict[str, Any]:
     ctx = _get_state(request)
-    return await delete_server_in_yaml_and_db(ctx.pool, server_name, config_path=ctx.servers_config_path)
+    return await delete_server_in_db(ctx.pool, server_name, redis_client=ctx.redis)
 
 
-_POLICY_ROLES_SQL = (
-    "COALESCE(("
-    "SELECT ARRAY_AGG(p.subject_id ORDER BY p.subject_id) FROM policy p "
-    "WHERE p.subject_type = 'role' AND p.effect = 'allow' AND p.tool_name = tool_registry.tool_name"
-    "), ARRAY['admin']::TEXT[])"
-)
+def _policy_roles_sql(table_alias: str) -> str:
+    return (
+        "COALESCE(("
+        "SELECT ARRAY_AGG(p.subject_id ORDER BY p.subject_id) FROM policy p "
+        f"WHERE p.subject_type = 'role' AND p.effect = 'allow' AND p.tool_name = {table_alias}.tool_name"
+        "), ARRAY['admin']::TEXT[])"
+    )
 
 
 @router.get("/tools")
@@ -242,45 +259,67 @@ async def list_tools(
 
     if index_version and index_version.strip():
         target_ver = index_version.strip()
-        clauses.append("index_version = %s")
+        clauses.append("s.index_version = %s")
         params.append(target_ver)
-        base_sql = """
-            SELECT tool_name, server_name, category, require_approval,
-                   description, description_override, effective_description,
-                   raw_description, schema_version, is_enabled, target_roles AS roles,
-                   change_type, cache_scope, cacheable, cache_ttl_sec, created_at AS updated_at
-            FROM tool_index_snapshot
+        base_sql = f"""
+            SELECT s.tool_name, s.server_name, s.category,
+                   CASE WHEN t.first_published_at IS NOT NULL THEN t.require_approval ELSE s.require_approval END AS require_approval,
+                   s.description, s.description_override, s.effective_description,
+                   s.raw_description, s.schema_version,
+                   CASE
+                       WHEN s.change_type = 'disabled' THEN FALSE
+                       WHEN t.first_published_at IS NOT NULL THEN t.is_enabled
+                       ELSE s.is_enabled
+                   END AS is_enabled,
+                   COALESCE(t.is_published, FALSE) AS is_published,
+                   CASE WHEN t.first_published_at IS NOT NULL THEN {_policy_roles_sql('s')} ELSE s.target_roles END AS roles,
+                   s.change_type,
+                   CASE WHEN t.first_published_at IS NOT NULL THEN t.cache_scope ELSE s.cache_scope END AS cache_scope,
+                   CASE WHEN t.first_published_at IS NOT NULL THEN t.cacheable ELSE s.cacheable END AS cacheable,
+                   CASE WHEN t.first_published_at IS NOT NULL THEN t.cache_ttl_sec ELSE s.cache_ttl_sec END AS cache_ttl_sec,
+                   s.created_at AS updated_at
+            FROM tool_index_snapshot s
+            LEFT JOIN tool_registry t ON t.tool_name = s.tool_name
         """
+        col_prefix = "s."
+        approval_expr = "CASE WHEN t.first_published_at IS NOT NULL THEN t.require_approval ELSE s.require_approval END"
+        enabled_expr = "CASE WHEN s.change_type = 'disabled' THEN FALSE WHEN t.first_published_at IS NOT NULL THEN t.is_enabled ELSE s.is_enabled END"
     else:
         target_ver = None
         base_sql = f"""
-            SELECT tool_name, server_name, category, require_approval,
-                   description, description_override,
-                   COALESCE(NULLIF(BTRIM(description_override), ''), description) AS effective_description,
-                   raw_description, schema_version, is_enabled, {_POLICY_ROLES_SQL} AS roles,
-                   NULL::text AS change_type, cache_scope, cacheable, cache_ttl_sec, updated_at
-            FROM tool_registry
+            SELECT t.tool_name, t.server_name, t.category, t.require_approval,
+                   t.description, t.description_override,
+                   COALESCE(NULLIF(BTRIM(t.description_override), ''), t.description) AS effective_description,
+                   t.raw_description, t.schema_version, t.is_enabled, t.is_published,
+                   {_policy_roles_sql('t')} AS roles,
+                   NULL::text AS change_type, t.cache_scope, t.cacheable, t.cache_ttl_sec, t.updated_at
+            FROM tool_registry t
         """
+        col_prefix = "t."
+        approval_expr = "t.require_approval"
+        enabled_expr = "t.is_enabled"
 
     if server_name:
-        clauses.append("server_name = %s")
+        clauses.append(f"{col_prefix}server_name = %s")
         params.append(server_name.strip())
     if category:
-        clauses.append("category = %s")
+        clauses.append(f"{col_prefix}category = %s")
         params.append(category.strip())
     if require_approval is not None:
-        clauses.append("require_approval = %s")
+        clauses.append(f"{approval_expr} = %s")
         params.append(require_approval)
     if is_enabled is not None:
-        clauses.append("is_enabled = %s")
+        clauses.append(f"{enabled_expr} = %s")
         params.append(is_enabled)
     if search and search.strip():
         kw = f"%{search.strip()}%"
-        clauses.append("(tool_name ILIKE %s OR description ILIKE %s OR COALESCE(description_override, '') ILIKE %s)")
+        clauses.append(
+            f"({col_prefix}tool_name ILIKE %s OR {col_prefix}description ILIKE %s OR COALESCE({col_prefix}description_override, '') ILIKE %s)"
+        )
         params.extend([kw, kw, kw])
 
     where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    sql = f"{base_sql}{where_sql} ORDER BY server_name, category, tool_name;"
+    sql = f"{base_sql}{where_sql} ORDER BY {col_prefix}server_name, {col_prefix}category, {col_prefix}tool_name;"
     async with ctx.pool.connection() as conn:
         rows = await (await conn.execute(sql, tuple(params))).fetchall()
 
@@ -305,15 +344,29 @@ async def get_tool_detail(
         if index_version and index_version.strip():
             row = await (
                 await conn.execute(
-                    """
-                    SELECT index_version, tool_name, server_name, category, require_approval,
-                           description, description_override, effective_description,
-                           raw_description, raw_schema_hash, input_schema, schema_hash, schema_version,
-                           examples, constraints, target_roles AS roles, is_enabled, change_type,
-                           cache_scope, cacheable, cache_ttl_sec, cache_entity_type, cache_entity_arg,
-                           embedding_model, content_hash, created_at AS updated_at
-                    FROM tool_index_snapshot
-                    WHERE index_version = %s AND tool_name = %s;
+                    f"""
+                    SELECT s.index_version, s.tool_name, s.server_name, s.category,
+                           CASE WHEN t.first_published_at IS NOT NULL THEN t.require_approval ELSE s.require_approval END AS require_approval,
+                           s.description, s.description_override, s.effective_description,
+                           s.raw_description, s.raw_schema_hash, s.input_schema, s.schema_hash, s.schema_version,
+                           s.examples, s.constraints,
+                           CASE WHEN t.first_published_at IS NOT NULL THEN {_policy_roles_sql('s')} ELSE s.target_roles END AS roles,
+                           CASE
+                               WHEN s.change_type = 'disabled' THEN FALSE
+                               WHEN t.first_published_at IS NOT NULL THEN t.is_enabled
+                               ELSE s.is_enabled
+                           END AS is_enabled,
+                           COALESCE(t.is_published, FALSE) AS is_published,
+                           s.change_type,
+                           CASE WHEN t.first_published_at IS NOT NULL THEN t.cache_scope ELSE s.cache_scope END AS cache_scope,
+                           CASE WHEN t.first_published_at IS NOT NULL THEN t.cacheable ELSE s.cacheable END AS cacheable,
+                           CASE WHEN t.first_published_at IS NOT NULL THEN t.cache_ttl_sec ELSE s.cache_ttl_sec END AS cache_ttl_sec,
+                           CASE WHEN t.first_published_at IS NOT NULL THEN t.cache_entity_type ELSE s.cache_entity_type END AS cache_entity_type,
+                           CASE WHEN t.first_published_at IS NOT NULL THEN t.cache_entity_arg ELSE s.cache_entity_arg END AS cache_entity_arg,
+                           s.embedding_model, s.content_hash, s.created_at AS updated_at
+                    FROM tool_index_snapshot s
+                    LEFT JOIN tool_registry t ON t.tool_name = s.tool_name
+                    WHERE s.index_version = %s AND s.tool_name = %s;
                     """,
                     (index_version.strip(), tool_name),
                 )
@@ -322,15 +375,16 @@ async def get_tool_detail(
             row = await (
                 await conn.execute(
                     f"""
-                    SELECT NULL::text AS index_version, tool_name, server_name, category, require_approval,
-                           description, description_override,
-                           COALESCE(NULLIF(BTRIM(description_override), ''), description) AS effective_description,
-                           raw_description, raw_schema_hash, input_schema, schema_hash, schema_version,
-                           examples, constraints, {_POLICY_ROLES_SQL} AS roles, is_enabled, NULL::text AS change_type,
-                           cache_scope, cacheable, cache_ttl_sec, cache_entity_type, cache_entity_arg,
-                           NULL::text AS embedding_model, content_hash, updated_at
-                    FROM tool_registry
-                    WHERE tool_name = %s;
+                    SELECT NULL::text AS index_version, t.tool_name, t.server_name, t.category, t.require_approval,
+                           t.description, t.description_override,
+                           COALESCE(NULLIF(BTRIM(t.description_override), ''), t.description) AS effective_description,
+                           t.raw_description, t.raw_schema_hash, t.input_schema, t.schema_hash, t.schema_version,
+                           t.examples, t.constraints, {_policy_roles_sql('t')} AS roles,
+                           t.is_enabled, t.is_published, NULL::text AS change_type,
+                           t.cache_scope, t.cacheable, t.cache_ttl_sec, t.cache_entity_type, t.cache_entity_arg,
+                           NULL::text AS embedding_model, t.content_hash, t.updated_at
+                    FROM tool_registry t
+                    WHERE t.tool_name = %s;
                     """,
                     (tool_name,),
                 )
@@ -346,23 +400,27 @@ async def get_tool_detail(
 @router.get("/snapshots")
 async def list_snapshots(request: Request) -> dict[str, Any]:
     ctx = _get_state(request)
-    active_ver = await get_active_index_version(ctx.redis)
-    prev_ver = await get_prev_index_version(ctx.redis)
+    state = await read_runtime_state_from_pg(ctx.pool)
+    active_ver = state.active_index_version
+    prev_ver = state.prev_index_version
     async with ctx.pool.connection() as conn:
         rows = await (
             await conn.execute(
                 """
-                SELECT index_version,
-                       MAX(created_at) AS created_at,
+                SELECT s.index_version,
+                       MAX(s.created_at) AS created_at,
                        COUNT(*)::int AS total_tools,
-                       COUNT(*) FILTER (WHERE is_enabled)::int AS enabled_tools,
-                       COUNT(*) FILTER (WHERE change_type = 'added')::int AS added_count,
-                       COUNT(*) FILTER (WHERE change_type IN ('updated', 'override_updated'))::int AS updated_count,
-                       COUNT(*) FILTER (WHERE change_type = 'disabled')::int AS disabled_count,
-                       ARRAY_AGG(DISTINCT server_name ORDER BY server_name) AS servers
-                FROM tool_index_snapshot
-                GROUP BY index_version
-                ORDER BY MAX(created_at) DESC;
+                       COUNT(*) FILTER (WHERE s.change_type <> 'disabled' AND s.is_enabled)::int AS enabled_tools,
+                       COUNT(*) FILTER (WHERE s.change_type = 'added')::int AS added_count,
+                       COUNT(*) FILTER (WHERE s.change_type IN ('updated', 'override_updated'))::int AS updated_count,
+                       COUNT(*) FILTER (WHERE s.change_type = 'disabled')::int AS disabled_count,
+                       MAX(s.base_index_version) AS base_index_version,
+                       ARRAY_AGG(DISTINCT s.server_name ORDER BY s.server_name) AS servers,
+                       (p.index_version IS NOT NULL) AS is_published
+                FROM tool_index_snapshot s
+                LEFT JOIN published_index_version p ON p.index_version = s.index_version
+                GROUP BY s.index_version, p.index_version
+                ORDER BY MAX(s.created_at) DESC;
                 """
             )
         ).fetchall()
@@ -372,6 +430,7 @@ async def list_snapshots(request: Request) -> dict[str, Any]:
             "created_at": r["created_at"].isoformat() if hasattr(r.get("created_at"), "isoformat") else r.get("created_at"),
             "is_active": r["index_version"] == active_ver,
             "is_previous": r["index_version"] == prev_ver,
+            "is_published": bool(r["is_published"]),
         }
         for r in rows
     ]
@@ -387,18 +446,28 @@ async def list_snapshots(request: Request) -> dict[str, Any]:
 async def delete_snapshot(index_version: str, request: Request) -> dict[str, Any]:
     ctx = _get_state(request)
     target = index_version.strip()
-    active_ver = await get_active_index_version(ctx.redis)
-    if target == active_ver:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能删除当前线上运行中的版本快照")
     async with ctx.pool.connection() as conn:
         async with conn.transaction():
+            state = await read_runtime_state_from_pg(ctx.pool, conn=conn, for_update=True)
+            if target == state.active_index_version:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能删除当前线上运行中的版本快照")
+            if state.prev_index_version and target == state.prev_index_version:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能删除上一正式回滚版本快照")
+            pub_row = await (
+                await conn.execute(
+                    "SELECT index_version FROM published_index_version WHERE index_version = %s;",
+                    (target,),
+                )
+            ).fetchone()
+            if pub_row is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="不能删除曾正式发布的可回滚历史快照",
+                )
             cur = await conn.execute("DELETE FROM tool_index_snapshot WHERE index_version = %s;", (target,))
-            deleted_rows = cur.rowcount
+            deleted_rows = int(cur.rowcount or 0)
     if deleted_rows == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"未找到快照版本: {target}")
-    prev_ver = await get_prev_index_version(ctx.redis)
-    if prev_ver == target:
-        await ctx.redis.delete("mcp:prev_index_version")
     return {"index_version": target, "deleted_rows": deleted_rows, "deleted": True}
 
 
@@ -481,7 +550,7 @@ async def delete_eval_set(name: str) -> dict[str, Any]:
 @router.get("/eval/baselines")
 async def list_baselines(request: Request) -> dict[str, Any]:
     ctx = _get_state(request)
-    active_ver = await get_active_index_version(ctx.redis)
+    active_ver = (await read_runtime_state_from_pg(ctx.pool)).active_index_version
     baselines: list[dict[str, Any]] = []
     if _BASELINES_DIR.exists():
         for path in sorted(_BASELINES_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
@@ -638,6 +707,7 @@ async def promote_version(req: PromoteRequest, request: Request) -> dict[str, An
     ctx = _get_state(request)
     res = await promote_index_version(
         req.target_version.strip(),
+        expected_active_version=req.expected_active_version,
         keep_recent_versions=req.keep_recent_versions,
         pool=ctx.pool,
         redis_client=ctx.redis,
@@ -651,6 +721,7 @@ async def rollback_version(req: RollbackRequest, request: Request) -> dict[str, 
     ctx = _get_state(request)
     res = await rollback_index_version(
         req.target_version,
+        expected_active_version=req.expected_active_version,
         pool=ctx.pool,
         redis_client=ctx.redis,
     )

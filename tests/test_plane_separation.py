@@ -20,7 +20,11 @@ from fastmcp.client.auth import BearerAuth
 from fastmcp.client.transports import StreamableHttpTransport
 from pgvector import Vector
 
-from backend.control.evaluation.retrieval import SNAPSHOT_PATH
+from backend.control.evaluation.retrieval import (
+    SNAPSHOT_PATH,
+    _eval_roles_for_case,
+    build_replay_identity,
+)
 from backend.control.onboarding import (
     build_embedding_text,
     compute_raw_schema_hash,
@@ -125,6 +129,72 @@ def test_gateway_imports_cleanly_in_isolated_subprocess() -> None:
 # -------------------- 集成验收：独立启动、双实例一致、候选隔离 --------------------
 
 
+async def _wait_uvicorn_started(
+    uv_server: uvicorn.Server,
+    serve_task: asyncio.Task[None],
+    *,
+    port: int,
+    timeout_sec: float = 20.0,
+) -> None:
+    """带退出检测与超时的 Uvicorn 启动等待，避免启动异常时无限挂起。"""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_sec
+    while not uv_server.started:
+        if serve_task.done():
+            exc = serve_task.exception() if not serve_task.cancelled() else RuntimeError("serve_task cancelled")
+            raise RuntimeError(f"临时网关服务启动提前退出 (port={port}): {exc!r}") from exc
+        if loop.time() >= deadline:
+            uv_server.should_exit = True
+            raise TimeoutError(f"等待临时网关服务就绪超时 (port={port}, timeout={timeout_sec}s)")
+        await asyncio.sleep(0.05)
+
+
+async def _stop_uvicorn_server(uv_server: uvicorn.Server, serve_task: asyncio.Task[None], *, timeout_sec: float = 10.0) -> None:
+    uv_server.should_exit = True
+    try:
+        await asyncio.wait_for(serve_task, timeout=timeout_sec)
+    except asyncio.TimeoutError:
+        serve_task.cancel()
+        try:
+            await serve_task
+        except asyncio.CancelledError:
+            pass
+        raise
+
+
+@pytest.mark.asyncio
+async def test_wait_uvicorn_started_fails_fast_on_early_exit_and_timeout() -> None:
+    """验证网关启动等待逻辑在 serve 任务提前异常退出或超时时立即失败，不会无限等待。"""
+
+    class _DummyServer:
+        started = False
+        should_exit = False
+
+    async def _fail_soon() -> None:
+        await asyncio.sleep(0.02)
+        raise RuntimeError("bind failed")
+
+    task = asyncio.create_task(_fail_soon())
+    with pytest.raises(RuntimeError, match="启动提前退出"):
+        await _wait_uvicorn_started(_DummyServer(), task, port=19999, timeout_sec=2.0)  # type: ignore[arg-type]
+
+    async def _never_start() -> None:
+        await asyncio.sleep(5.0)
+
+    dummy = _DummyServer()
+    slow_task = asyncio.create_task(_never_start())
+    try:
+        with pytest.raises(TimeoutError, match="就绪超时"):
+            await _wait_uvicorn_started(dummy, slow_task, port=19999, timeout_sec=0.15)  # type: ignore[arg-type]
+        assert dummy.should_exit is True
+    finally:
+        slow_task.cancel()
+        try:
+            await slow_task
+        except asyncio.CancelledError:
+            pass
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_standalone_gateway_starts_without_db_writes_and_exposes_three_tools() -> None:
@@ -142,8 +212,7 @@ async def test_standalone_gateway_starts_without_db_writes_and_exposes_three_too
         uv_server = uvicorn.Server(uvicorn.Config(mcp_app, host="127.0.0.1", port=port, log_level="error"))
         serve_task = asyncio.create_task(uv_server.serve())
         try:
-            while not uv_server.started:
-                await asyncio.sleep(0.05)
+            await _wait_uvicorn_started(uv_server, serve_task, port=port)
 
             async with httpx.AsyncClient(timeout=10.0) as http:
                 health = await http.get(f"http://127.0.0.1:{port}/health")
@@ -162,8 +231,7 @@ async def test_standalone_gateway_starts_without_db_writes_and_exposes_three_too
                 tools = await client.list_tools()
                 assert {t.name for t in tools} == {"search_tools", "describe_tool", "call_tool"}
         finally:
-            uv_server.should_exit = True
-            await serve_task
+            await _stop_uvicorn_server(uv_server, serve_task)
 
         async with pool.connection() as conn:
             after_rows = await (
@@ -207,16 +275,31 @@ class _SharedRealReranker:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_online_and_control_replay_retrievers_match_on_published_index() -> None:
-    """验收项 2：同一已发布内容、相同授权与相同真实检索入参在关闭缓存时，两实例候选、排序与可见性完全一致。"""
+    """验收项 2：同一已发布内容、与真实 Replay 一致的身份规则及真实检索入参在关闭缓存时，两实例候选、排序与可见性完全一致。"""
     assert SNAPSHOT_PATH.exists(), f"缺少真实入参快照: {SNAPSHOT_PATH}"
     snapshot_doc = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
     cases = snapshot_doc["cases"]
-    # 挑选真实采集的正例、权限负例与域外例各 1 条
+    # 覆盖全部 4 类真实用例（含非 common 角色正例、权限负例、跨租户负例与域外例）
     sample_cases = [
         next(c for c in cases if c["kind"] == "positive" and c.get("search_args", {}).get("task")),
+        next(
+            c
+            for c in cases
+            if c["kind"] == "positive"
+            and c.get("roles") != ["common"]
+            and c.get("search_args", {}).get("task")
+        ),
         next(c for c in cases if c["kind"] == "permission" and c.get("search_args", {}).get("task")),
+        next(c for c in cases if c["kind"] == "tenant" and c.get("search_args", {}).get("task")),
         next(c for c in cases if c["kind"] == "out_of_scope" and c.get("search_args", {}).get("task")),
     ]
+
+    # 核对真实 Replay 身份映射规则：正例/域外例统一用 admin 评测全量启用工具，permission/tenant 保留用例角色与租户
+    assert _eval_roles_for_case(sample_cases[0]) == ("admin",)
+    assert _eval_roles_for_case(sample_cases[1]) == ("admin",)
+    assert _eval_roles_for_case(sample_cases[2]) == tuple(sample_cases[2]["roles"])
+    assert _eval_roles_for_case(sample_cases[3]) == tuple(sample_cases[3]["roles"])
+    assert build_replay_identity(sample_cases[3], trace_id="tr_chk").tenant_id == sample_cases[3]["tenant_id"]
 
     settings = get_settings()
     policy_cfg = get_gateway_policy_config()
@@ -239,19 +322,14 @@ async def test_online_and_control_replay_retrievers_match_on_published_index() -
     retriever_cp = ToolRetriever(pool_cp, redis_cp, shared_embeddings, shared_reranker, policy_cfg, pe_cp)  # type: ignore[arg-type]
 
     try:
-        active_ver = await get_active_index_version(redis_dp)
+        active_ver = await get_active_index_version(pool_dp, redis_dp)
         for case in sample_cases:
-            roles = tuple(case.get("roles") or ("common",))
-            tenant_id = str(case.get("tenant_id") or "t_demo")
             sargs = case["search_args"]
-            ident = RequestIdentity(
-                tenant_id=tenant_id,
-                user_id="u_parity_check",
-                user_roles=roles,
-                trace_id=f"tr_parity_{uuid.uuid4().hex[:8]}",
-            )
+            ident = build_replay_identity(case, trace_id=f"tr_parity_{uuid.uuid4().hex[:8]}")
 
-            perms_dp = await pe_dp.resolve_permissions(user_id=ident.user_id, roles=ident.user_roles, tenant_id=ident.tenant_id)
+            perms_dp = await pe_dp.resolve_permissions(
+                user_id=ident.user_id, roles=ident.user_roles, tenant_id=ident.tenant_id
+            )
             perms_cp = await pe_cp.resolve_permissions_for_snapshot(
                 index_version=active_ver, user_id=ident.user_id, roles=ident.user_roles, tenant_id=ident.tenant_id
             )
@@ -319,7 +397,7 @@ async def test_candidate_snapshot_tool_is_isolated_from_online_gateway() -> None
     shash = compute_schema_hash(schema, policy_cfg.stripped_fields)
 
     try:
-        active_ver = await get_active_index_version(redis_client)
+        active_ver = await get_active_index_version(pool, redis_client)
         vec = Vector(await embeddings.aembed_query(emb_text))
         row = {
             "tool_name": shadow_tool,

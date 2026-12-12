@@ -121,6 +121,7 @@ def create_gateway_adapter(
     user_id: str,
     roles: list[str] | tuple[str, ...],
     trace_id: str,
+    tenant_id: str = DEFAULT_TENANT_ID,
     access_token: str | None = None,
     gateway_url: str | None = None,
     settings: Settings | None = None,
@@ -130,7 +131,7 @@ def create_gateway_adapter(
     cfg = settings or get_settings()
     clean_roles = tuple(r.strip() for r in roles if r and r.strip()) or ("common",)
     token = access_token.strip() if access_token and access_token.strip() else issue_access_token(
-        user_id=user_id, roles=clean_roles, settings=cfg
+        user_id=user_id, roles=clean_roles, tenant_id=tenant_id, settings=cfg
     )
     transport = StreamableHttpTransport(
         url=gateway_url or cfg.gateway_mcp_url,
@@ -181,6 +182,7 @@ async def make_graph(config: RunnableConfig | None = None) -> AsyncIterator[Any]
         return
 
     user_id = str(configurable.get("user_id") or "u_common").strip() or "u_common"
+    tenant_id = str(configurable.get("tenant_id") or DEFAULT_TENANT_ID).strip() or DEFAULT_TENANT_ID
     raw_roles = configurable.get("roles")
     roles = [str(r).strip() for r in raw_roles if str(r).strip()] if isinstance(raw_roles, (list, tuple)) else ["common"]
     clean_roles = roles or ["common"]
@@ -192,6 +194,7 @@ async def make_graph(config: RunnableConfig | None = None) -> AsyncIterator[Any]
     async with create_gateway_adapter(
         user_id=user_id,
         roles=clean_roles,
+        tenant_id=tenant_id,
         trace_id=trace_id,
         access_token=str(access_token) if access_token else None,
         gateway_url=str(gateway_url) if gateway_url else None,
@@ -215,6 +218,7 @@ async def run_agent_turn(
     *,
     user_id: str = "u_common",
     roles: list[str] | tuple[str, ...] = ("common",),
+    tenant_id: str = DEFAULT_TENANT_ID,
     access_token: str | None = None,
     trace_id: str | None = None,
     gateway_url: str | None = None,
@@ -237,6 +241,7 @@ async def run_agent_turn(
         "configurable": {
             "user_id": user_id,
             "roles": clean_roles,
+            "tenant_id": (tenant_id or "").strip() or DEFAULT_TENANT_ID,
             "access_token": access_token,
             "trace_id": effective_trace_id,
             "gateway_url": gateway_url or (settings.gateway_mcp_url if settings else None),

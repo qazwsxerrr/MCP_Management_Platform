@@ -14,6 +14,7 @@ x-app-common: &app-common
     - ./backend:/app/backend
     - ./mock_fleet:/app/mock_fleet
     - ./config:/app/config
+    - ./langgraph.json:/app/langgraph.json:ro
     - ./.cache:/app/.cache
     - ./.langgraph_api:/app/.langgraph_api
     - ./logs:/app/logs

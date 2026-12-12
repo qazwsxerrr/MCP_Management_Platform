@@ -14,7 +14,12 @@ from fastmcp.server.auth.providers.jwt import RSAKeyPair
 from psycopg.rows import dict_row
 
 from backend.agent.graph import create_gateway_adapter
-from backend.core.database import bump_perm_version, bump_registry_version, create_redis_client
+from backend.core.database import (
+    bump_perm_version,
+    bump_registry_version,
+    create_pg_pool,
+    create_redis_client,
+)
 from backend.core.settings import get_settings
 from backend.gateway.auth import (
     TEST_USER_PROFILES,
@@ -217,11 +222,13 @@ async def test_hybrid_rerank_category_robustness_and_redis_cache_invalidation(ga
         r2 = (await client.call_tool("search_tools", {"task": unique_task, "entity": "网页", "action": "read"})).data
         assert r2["trace_id"] == trace_2
 
+    pool = await create_pg_pool()
     redis_client = await create_redis_client()
     try:
-        await bump_registry_version(redis_client)
+        await bump_registry_version(pool, redis_client)
     finally:
         await redis_client.aclose()
+        await pool.close()
 
     async with _make_gateway_client(gateway_server, trace_id=trace_3) as client:
         r3 = (await client.call_tool("search_tools", {"task": unique_task, "entity": "网页", "action": "read"})).data
@@ -318,12 +325,13 @@ async def test_rbac_tenant_validation_and_empty_recall(gateway_server):
 @pytest.mark.asyncio
 async def test_tool_toggle_and_downstream_error_are_visible(gateway_server):
     settings = get_settings()
-    redis_client = await create_redis_client()
+    pool = await create_pg_pool(settings)
+    redis_client = await create_redis_client(settings)
     async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
         await conn.execute("UPDATE tool_registry SET is_enabled = FALSE WHERE tool_name = 'files_write_text'")
         await conn.commit()
     try:
-        await bump_registry_version(redis_client)
+        await bump_registry_version(pool, redis_client)
         async with _make_gateway_client(gateway_server) as client:
             result = (
                 await client.call_tool(
@@ -336,8 +344,9 @@ async def test_tool_toggle_and_downstream_error_are_visible(gateway_server):
         async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
             await conn.execute("UPDATE tool_registry SET is_enabled = TRUE WHERE tool_name = 'files_write_text'")
             await conn.commit()
-        await bump_registry_version(redis_client)
+        await bump_registry_version(pool, redis_client)
         await redis_client.aclose()
+        await pool.close()
 
     async with _make_gateway_client(gateway_server, profile="admin") as client:
         with pytest.raises(ToolError, match="MOCK_DOWNSTREAM_UNAVAILABLE"):
@@ -506,14 +515,26 @@ async def test_gateway_rejects_unauthenticated_invalid_expired_and_revoked_jwt(g
 
         revoked_jti = f"tok_rev_{uuid.uuid4().hex[:10]}"
         revoked_tok, _ = issue_profile_token("admin", jti=revoked_jti)
+        pool = await create_pg_pool()
         redis_client = await create_redis_client()
         try:
-            await revoke_jwt(redis_client, revoked_jti, ttl_sec=120)
+            await revoke_jwt(pool, redis_client, revoked_jti, ttl_sec=120)
+            assert (
+                await http.post(gateway_server, json=init_body, headers={**headers_base, "Authorization": f"Bearer {revoked_tok}"})
+            ).status_code == 401
+            # 模拟 Redis 淘汰该吊销键：必须由 PostgreSQL jwt_revocation 兜底继续拒绝并重建 Redis 加速键
+            await redis_client.delete(f"jwt:revoked:{revoked_jti}")
+            assert (
+                await http.post(gateway_server, json=init_body, headers={**headers_base, "Authorization": f"Bearer {revoked_tok}"})
+            ).status_code == 401
+            assert await redis_client.get(f"jwt:revoked:{revoked_jti}") == "1"
         finally:
+            async with pool.connection() as conn:
+                async with conn.transaction():
+                    await conn.execute("DELETE FROM jwt_revocation WHERE jti = %s;", (revoked_jti,))
+            await redis_client.delete(f"jwt:revoked:{revoked_jti}")
             await redis_client.aclose()
-        assert (
-            await http.post(gateway_server, json=init_body, headers={**headers_base, "Authorization": f"Bearer {revoked_tok}"})
-        ).status_code == 401
+            await pool.close()
 
 
 @pytest.mark.integration
@@ -535,9 +556,10 @@ async def test_three_profiles_policy_table_and_hot_update(gateway_server: str) -
             """
         )
         await conn.commit()
-    redis_client = await create_redis_client()
+    pool = await create_pg_pool(settings)
+    redis_client = await create_redis_client(settings)
     try:
-        await bump_perm_version(redis_client)
+        await bump_perm_version(pool, redis_client)
         async with _make_gateway_client(gateway_server, profile="common") as client:
             res = (
                 await client.call_tool(
@@ -552,5 +574,6 @@ async def test_three_profiles_policy_table_and_hot_update(gateway_server: str) -
                 "DELETE FROM policy WHERE subject_type = 'user' AND subject_id = 'u_common' AND tool_name = 'database_query_readonly';"
             )
             await conn.commit()
-        await bump_perm_version(redis_client)
+        await bump_perm_version(pool, redis_client)
         await redis_client.aclose()
+        await pool.close()

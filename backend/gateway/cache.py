@@ -93,10 +93,14 @@ class ResultCacheManager:
         tool_name: str,
         schema_version: str,
         clean_args: Mapping[str, Any],
+        server_url: str | None = None,
     ) -> str:
-        """五维防泄漏 Key：tenant + user + tool + schema_version + canonical_args。"""
+        """五维防泄漏 Key（含可选路由地址指纹）：tenant + user + tool + schema_version + canonical_args (+ route)。"""
         canonical_args = json.dumps(clean_args, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         args_hash = hashlib.sha256(canonical_args.encode("utf-8")).hexdigest()[:32]
+        if server_url and server_url.strip():
+            route_hash = hashlib.sha256(server_url.strip().encode("utf-8")).hexdigest()[:12]
+            return f"{RESULT_CACHE_PREFIX}:{tenant_id}:{user_id}:{tool_name}:{schema_version}:{route_hash}:{args_hash}"
         return f"{RESULT_CACHE_PREFIX}:{tenant_id}:{user_id}:{tool_name}:{schema_version}:{args_hash}"
 
     @staticmethod

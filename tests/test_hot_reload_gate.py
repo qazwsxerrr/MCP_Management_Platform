@@ -33,6 +33,8 @@ from backend.core.database import (
     create_redis_client,
     create_reranker,
     get_active_index_version,
+    get_prev_index_version,
+    resync_runtime_state_to_redis,
 )
 from backend.core.server_registry import get_gateway_policy_config
 from backend.core.settings import get_settings
@@ -53,12 +55,19 @@ def _recalled_names(payload: dict[str, Any]) -> list[str]:
     return [str(i["tool_name"]) for i in items]
 
 
-async def _start_temp_mcp(mcp: FastMCP) -> tuple[uvicorn.Server, asyncio.Task[None], int]:
+async def _start_temp_mcp(mcp: FastMCP, *, timeout_sec: float = 15.0) -> tuple[uvicorn.Server, asyncio.Task[None], int]:
     port = _free_port()
     app = mcp.http_app(path="/mcp", stateless_http=True)
     uv_server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     task = asyncio.create_task(uv_server.serve())
+    deadline = asyncio.get_running_loop().time() + timeout_sec
     while not uv_server.started:
+        if task.done():
+            exc = task.exception() if not task.cancelled() else RuntimeError("serve task cancelled")
+            raise RuntimeError(f"临时 MCP 服务启动失败 (port={port}): {exc!r}") from exc
+        if asyncio.get_running_loop().time() >= deadline:
+            uv_server.should_exit = True
+            raise TimeoutError(f"等待临时 MCP 服务就绪超时 (port={port})")
         await asyncio.sleep(0.05)
     return uv_server, task, port
 
@@ -281,7 +290,8 @@ async def test_new_mcp_full_onboarding_pipeline_end_to_end(tmp_path: Path) -> No
         policy_engine=policy_engine,
     )
 
-    original_active = await get_active_index_version(redis_client)
+    original_active = await get_active_index_version(pool, redis_client)
+    original_prev = await get_prev_index_version(pool, redis_client)
     cand_ver: str | None = None
     try:
         async with pool.connection() as conn:
@@ -307,7 +317,7 @@ async def test_new_mcp_full_onboarding_pipeline_end_to_end(tmp_path: Path) -> No
         assert cand_ver is not None
         assert staged["rewritten_offline"] == 1
         assert staged["added_tools"] == [tool_name]
-        assert await get_active_index_version(redis_client) == original_active
+        assert await get_active_index_version(pool, redis_client) == original_active
 
         # 线上检索完全看不到新工具；影子快照对 common 可见、对未授权 analyst 不可见
         ident_common = RequestIdentity(user_id="u_common", user_roles=("common",), trace_id="tr_iso_c")
@@ -422,7 +432,7 @@ async def test_new_mcp_full_onboarding_pipeline_end_to_end(tmp_path: Path) -> No
 
         # 秒级回滚：收回新工具并同步清理 policy 残留 + 广播 perm_version
         rb_res = await rollback_index_version(original_active, pool=pool, redis_client=redis_client)
-        assert await get_active_index_version(redis_client) == original_active
+        assert await get_active_index_version(pool, redis_client) == original_active
         assert rb_res["policies_deleted"] >= 1
         assert rb_res["perm_version"] is not None
         async with pool.connection() as conn:
@@ -438,15 +448,21 @@ async def test_new_mcp_full_onboarding_pipeline_end_to_end(tmp_path: Path) -> No
     finally:
         uv_server.should_exit = True
         await serve_task
-        if await get_active_index_version(redis_client) != original_active:
+        if await get_active_index_version(pool, redis_client) != original_active:
             await rollback_index_version(original_active, pool=pool, redis_client=redis_client)
         async with pool.connection() as conn:
             async with conn.transaction():
                 if cand_ver:
+                    await conn.execute("DELETE FROM published_index_version WHERE index_version = %s;", (cand_ver,))
                     await conn.execute("DELETE FROM tool_index_snapshot WHERE index_version = %s;", (cand_ver,))
+                await conn.execute(
+                    "UPDATE gateway_runtime_state SET prev_index_version = %s, updated_at = NOW() WHERE id = 1;",
+                    (original_prev,),
+                )
                 await conn.execute("DELETE FROM tool_registry WHERE tool_name = %s;", (tool_name,))
                 await conn.execute("DELETE FROM policy WHERE tool_name = %s;", (tool_name,))
                 await conn.execute("DELETE FROM mcp_server WHERE server_name = %s;", (server_name,))
+        await resync_runtime_state_to_redis(pool, redis_client)
         await reranker.aclose()
         await redis_client.aclose()
         await pool.close()
@@ -484,7 +500,8 @@ async def test_re_onboarding_override_protection_schema_bump_rollback_and_toggle
         policy_engine=policy_engine,
     )
 
-    original_active = await get_active_index_version(redis_client)
+    original_active = await get_active_index_version(pool, redis_client)
+    original_prev = await get_prev_index_version(pool, redis_client)
     created_versions: list[str] = []
     try:
         async with pool.connection() as conn:
@@ -543,7 +560,7 @@ async def test_re_onboarding_override_protection_schema_bump_rollback_and_toggle
             task="查询企业总账科目余额", entity="总账科目", action="read", identity=ident_common, use_cache=False
         )
         assert tool_name in _recalled_names(live_check.payload)
-        assert await get_active_index_version(redis_client) == ver_b
+        assert await get_active_index_version(pool, redis_client) == ver_b
 
         # 3. 模拟下游代码升级：改原始描述 + 新增必填参数 fiscal_year → 更新重纳入
         uv_server.should_exit = True
@@ -646,17 +663,26 @@ async def test_re_onboarding_override_protection_schema_bump_rollback_and_toggle
     finally:
         uv_server.should_exit = True
         await serve_task
-        if await get_active_index_version(redis_client) != original_active:
+        if await get_active_index_version(pool, redis_client) != original_active:
             await rollback_index_version(original_active, pool=pool, redis_client=redis_client)
         async with pool.connection() as conn:
             async with conn.transaction():
                 if created_versions:
                     await conn.execute(
+                        "DELETE FROM published_index_version WHERE index_version = ANY(%s::text[]);",
+                        (created_versions,),
+                    )
+                    await conn.execute(
                         "DELETE FROM tool_index_snapshot WHERE index_version = ANY(%s::text[]);",
                         (created_versions,),
                     )
+                await conn.execute(
+                    "UPDATE gateway_runtime_state SET prev_index_version = %s, updated_at = NOW() WHERE id = 1;",
+                    (original_prev,),
+                )
                 await conn.execute("DELETE FROM policy WHERE tool_name = %s;", (tool_name,))
                 await conn.execute("DELETE FROM mcp_server WHERE server_name = %s;", (server_name,))
+        await resync_runtime_state_to_redis(pool, redis_client)
         await reranker.aclose()
         await redis_client.aclose()
         await pool.close()

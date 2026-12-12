@@ -1,10 +1,10 @@
-"""权限策略引擎：policy 表工具可见性合并、visible_tools_hash 与 Redis 缓存失效。"""
+"""权限策略引擎：policy 表工具可见性合并、visible_tools_hash 与 Redis 变更广播失效。"""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,7 +13,12 @@ from cachetools import TTLCache
 from loguru import logger
 from psycopg_pool import AsyncConnectionPool
 
-from backend.core.database import POLICY_CHANGED_CHANNEL, get_perm_version, get_registry_version
+from backend.core.database import (
+    POLICY_CHANGED_CHANNEL,
+    RUNTIME_CHANGED_CHANNEL,
+    RuntimeVersionState,
+    get_runtime_state,
+)
 
 
 @dataclass(frozen=True)
@@ -91,7 +96,7 @@ def evaluate_effective_permissions(
 
 
 class PolicyEngine:
-    """负责加载 policy 表、缓存可见工具集并监听 Redis 权限失效广播。"""
+    """负责加载正式工具集合与 policy 表、缓存可见工具集并监听 Redis 策略/运行时失效广播。"""
 
     def __init__(
         self,
@@ -102,7 +107,7 @@ class PolicyEngine:
     ) -> None:
         self.pool = pool
         self.redis = redis_client
-        self._cache: TTLCache[tuple[str, str, str, str, tuple[str, ...]], EffectivePermissions] = TTLCache(
+        self._cache: TTLCache[tuple[str, str, str, str, str, tuple[str, ...]], EffectivePermissions] = TTLCache(
             maxsize=512, ttl=cache_ttl_sec
         )
         self._pubsub_task: asyncio.Task[None] | None = None
@@ -110,23 +115,33 @@ class PolicyEngine:
     def invalidate_local_cache(self) -> None:
         self._cache.clear()
 
-    async def start_invalidation_listener(self) -> None:
-        """启动 Redis Pub/Sub 监听，收到策略变更事件后立即清空本地权限缓存。"""
+    async def start_invalidation_listener(
+        self,
+        *,
+        on_runtime_changed: Callable[[], None] | None = None,
+    ) -> None:
+        """启动 Redis Pub/Sub 监听，收到权限或运行时版本变更广播后立即清空本地缓存。"""
         if self._pubsub_task is not None and not self._pubsub_task.done():
             return
 
         async def _listen() -> None:
             pubsub = self.redis.pubsub()
-            await pubsub.subscribe(POLICY_CHANGED_CHANNEL)
+            await pubsub.subscribe(POLICY_CHANGED_CHANNEL, RUNTIME_CHANGED_CHANNEL)
             try:
                 async for msg in pubsub.listen():
                     if msg.get("type") == "message":
                         self.invalidate_local_cache()
-                        logger.info("收到权限变更广播 (ver={})，已清空本地策略缓存", msg.get("data"))
+                        if on_runtime_changed is not None:
+                            on_runtime_changed()
+                        logger.info(
+                            "收到变更广播 (channel={}, payload={})，已清空本地策略/元数据缓存",
+                            msg.get("channel"),
+                            msg.get("data"),
+                        )
             except asyncio.CancelledError:
                 raise
             finally:
-                await pubsub.unsubscribe(POLICY_CHANGED_CHANNEL)
+                await pubsub.unsubscribe(POLICY_CHANGED_CHANNEL, RUNTIME_CHANGED_CHANNEL)
                 await pubsub.aclose()
 
         self._pubsub_task = asyncio.create_task(_listen(), name="policy-invalidation-listener")
@@ -147,13 +162,22 @@ class PolicyEngine:
         user_id: str,
         roles: Sequence[str],
         tenant_id: str | None = None,
+        runtime_state: RuntimeVersionState | None = None,
     ) -> EffectivePermissions:
-        """按当前 registry_version + perm_version + tenant_id 解析并缓存身份生效权限。"""
+        """按当前正式版本 + registry_version + perm_version + tenant_id 解析并缓存身份生效权限。"""
         sorted_roles = tuple(sorted({r.strip() for r in roles if r and r.strip()}))
         eff_tenant = (tenant_id or "").strip()
-        registry_version = await get_registry_version(self.redis)
-        perm_version = await get_perm_version(self.redis)
-        cache_key = (registry_version, perm_version, eff_tenant, user_id, sorted_roles)
+        state = runtime_state or await get_runtime_state(self.pool, self.redis)
+        registry_version = str(state.registry_version)
+        perm_version = str(state.perm_version)
+        cache_key = (
+            state.active_index_version,
+            registry_version,
+            perm_version,
+            eff_tenant,
+            user_id,
+            sorted_roles,
+        )
 
         cached = self._cache.get(cache_key)
         if cached is not None:
@@ -161,22 +185,31 @@ class PolicyEngine:
 
         if eff_tenant:
             tools_sql = """
-                SELECT t.tool_name, t.category
-                FROM tool_registry t
+                SELECT s_idx.tool_name, s_idx.category
+                FROM tool_index_snapshot s_idx
+                JOIN tool_registry t ON t.tool_name = s_idx.tool_name
                 JOIN mcp_server s ON s.server_name = t.server_name
-                WHERE s.is_enabled = TRUE
+                WHERE s_idx.index_version = %s
+                  AND s_idx.change_type <> 'disabled'
+                  AND t.is_published = TRUE
                   AND t.is_enabled = TRUE
+                  AND s.is_enabled = TRUE
                   AND (cardinality(t.tenant_ids) = 0 OR %s = ANY(t.tenant_ids));
             """
-            tools_params: tuple[Any, ...] = (eff_tenant,)
+            tools_params: tuple[Any, ...] = (state.active_index_version, eff_tenant)
         else:
             tools_sql = """
-                SELECT t.tool_name, t.category
-                FROM tool_registry t
+                SELECT s_idx.tool_name, s_idx.category
+                FROM tool_index_snapshot s_idx
+                JOIN tool_registry t ON t.tool_name = s_idx.tool_name
                 JOIN mcp_server s ON s.server_name = t.server_name
-                WHERE s.is_enabled = TRUE AND t.is_enabled = TRUE;
+                WHERE s_idx.index_version = %s
+                  AND s_idx.change_type <> 'disabled'
+                  AND t.is_published = TRUE
+                  AND t.is_enabled = TRUE
+                  AND s.is_enabled = TRUE;
             """
-            tools_params = ()
+            tools_params = (state.active_index_version,)
         policy_sql = """
             SELECT subject_type, subject_id, tool_name, effect
             FROM policy
@@ -207,32 +240,40 @@ class PolicyEngine:
         roles: Sequence[str],
         tenant_id: str | None = None,
     ) -> EffectivePermissions:
-        """在影子版本中隔离计算可见工具集：叠加待放行新工具的 target_roles 与租户边界，不读写线上策略缓存与 policy 表。"""
+        """在影子版本中隔离计算可见工具集：仅对尚未正式发布的新工具叠加 target_roles，已发布工具严格遵循最新运行配置与 policy。"""
         sorted_roles = tuple(sorted({r.strip() for r in roles if r and r.strip()}))
         eff_tenant = (tenant_id or "").strip()
         if eff_tenant:
             snapshot_sql = """
                 SELECT s_idx.tool_name, s_idx.category, s_idx.change_type, s_idx.target_roles,
-                       COALESCE(t.is_enabled, FALSE) AS live_enabled
+                       (t.first_published_at IS NOT NULL) AS live_published
                 FROM tool_index_snapshot s_idx
                 JOIN mcp_server ms ON ms.server_name = s_idx.server_name
                 LEFT JOIN tool_registry t ON t.tool_name = s_idx.tool_name
                 WHERE s_idx.index_version = %s
-                  AND s_idx.is_enabled = TRUE
+                  AND s_idx.change_type <> 'disabled'
                   AND ms.is_enabled = TRUE
+                  AND (
+                      (t.first_published_at IS NOT NULL AND t.is_enabled = TRUE)
+                      OR (t.first_published_at IS NULL AND s_idx.is_enabled = TRUE)
+                  )
                   AND (t.tenant_ids IS NULL OR cardinality(t.tenant_ids) = 0 OR %s = ANY(t.tenant_ids));
             """
             snap_params: tuple[Any, ...] = (index_version, eff_tenant)
         else:
             snapshot_sql = """
                 SELECT s_idx.tool_name, s_idx.category, s_idx.change_type, s_idx.target_roles,
-                       COALESCE(t.is_enabled, FALSE) AS live_enabled
+                       (t.first_published_at IS NOT NULL) AS live_published
                 FROM tool_index_snapshot s_idx
                 JOIN mcp_server ms ON ms.server_name = s_idx.server_name
                 LEFT JOIN tool_registry t ON t.tool_name = s_idx.tool_name
                 WHERE s_idx.index_version = %s
-                  AND s_idx.is_enabled = TRUE
-                  AND ms.is_enabled = TRUE;
+                  AND s_idx.change_type <> 'disabled'
+                  AND ms.is_enabled = TRUE
+                  AND (
+                      (t.first_published_at IS NOT NULL AND t.is_enabled = TRUE)
+                      OR (t.first_published_at IS NULL AND s_idx.is_enabled = TRUE)
+                  );
             """
             snap_params = (index_version,)
         policy_sql = """
@@ -251,7 +292,7 @@ class PolicyEngine:
         for row in snap_rows:
             tname = str(row["tool_name"])
             enabled_tools[tname] = str(row["category"])
-            if row["change_type"] == "added" or not bool(row["live_enabled"]):
+            if not bool(row["live_published"]):
                 for target_role in row.get("target_roles") or ():
                     role_name = str(target_role).strip()
                     if role_name:

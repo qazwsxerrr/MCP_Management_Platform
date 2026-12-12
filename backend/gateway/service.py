@@ -11,6 +11,7 @@ from loguru import logger
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
+from backend.core.database import get_runtime_state
 from backend.core.server_registry import GatewayPolicyConfig, MCPServerConfig
 from backend.gateway.cache import MetadataLocalCache, ResultCacheManager
 from backend.gateway.policy import PolicyEngine
@@ -238,6 +239,7 @@ class GatewayService:
                 tool_name=tool_name,
                 schema_version=rec["schema_version"],
                 clean_args=outcome.clean_args,
+                server_url=rec["url"],
             )
             hit, cached_data = await self.result_cache.get(result_key)
             if hit:
@@ -352,24 +354,32 @@ class GatewayService:
         return response
 
     async def handle_list_approval_metadata(self, identity: RequestIdentity) -> dict[str, dict[str, Any]]:
-        """返回当前身份可见且启用工具的权威审批元数据（供 Agent 侧 HITL 使用）。"""
+        """返回当前身份在正式版本下可见且启用工具的权威审批元数据（供 Agent 侧 HITL 使用）。"""
+        runtime_state = await get_runtime_state(self.pool, self.redis)
         effective = await self.policy_engine.resolve_permissions(
             user_id=identity.user_id,
             roles=identity.user_roles,
             tenant_id=identity.tenant_id,
+            runtime_state=runtime_state,
         )
         if not effective.visible_tools:
             return {}
         sql = """
-            SELECT t.tool_name, t.server_name, t.category, t.require_approval
-            FROM tool_registry t
+            SELECT s_idx.tool_name, s_idx.server_name, s_idx.category, t.require_approval
+            FROM tool_index_snapshot s_idx
+            JOIN tool_registry t ON t.tool_name = s_idx.tool_name
             JOIN mcp_server s ON s.server_name = t.server_name
-            WHERE s.is_enabled = TRUE
+            WHERE s_idx.index_version = %s
+              AND s_idx.change_type <> 'disabled'
+              AND t.is_published = TRUE
               AND t.is_enabled = TRUE
-              AND t.tool_name = ANY(%s::text[]);
+              AND s.is_enabled = TRUE
+              AND s_idx.tool_name = ANY(%s::text[]);
         """
         async with self.pool.connection() as conn:
-            rows = await (await conn.execute(sql, (list(effective.visible_tools),))).fetchall()
+            rows = await (
+                await conn.execute(sql, (runtime_state.active_index_version, list(effective.visible_tools)))
+            ).fetchall()
         return {
             str(r["tool_name"]): {
                 "server_name": str(r["server_name"]),

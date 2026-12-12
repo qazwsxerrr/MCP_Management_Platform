@@ -29,15 +29,14 @@ from backend.control.onboarding import (
     normalize_tool_metadata,
     rewrite_tool_description_offline,
 )
-from backend.control.registry import managed_control_deps, sync_servers_to_db
+from backend.control.registry import managed_control_deps
 from backend.control.snapshot import (
     clean_roles,
     embed_changed_tools,
     generate_candidate_version,
     persist_candidate_snapshot,
 )
-from backend.core.database import get_active_index_version
-from backend.core.schema import ensure_tables
+from backend.core.database import read_runtime_state_from_pg
 from backend.core.server_registry import get_gateway_policy_config, get_server_by_name
 from backend.gateway.cache import build_downstream_cache_config
 from backend.gateway.retriever import get_synonyms_config, strip_reserved_schema_fields
@@ -83,9 +82,6 @@ async def stage_server_sync(
         settings, eff_pool, eff_redis, eff_emb
     ):
         assert eff_emb is not None
-        await ensure_tables(eff_pool, settings.embedding_dim)
-        await sync_servers_to_db(eff_pool)
-
         server = await get_server_by_name(eff_pool, server_name)
         if server is None:
             raise ValueError(f"未在 mcp_server 表中找到下游服务: {server_name}")
@@ -114,12 +110,17 @@ async def stage_server_sync(
                 "remote_total": len(remote_tools), "fetch_ms": fetch_ms,
             },
         )
-        active_version = await get_active_index_version(eff_redis)
+        active_version = (await read_runtime_state_from_pg(eff_pool)).active_index_version
 
         async with eff_pool.connection() as conn:
             active_rows = {
                 r["tool_name"]: r
-                for r in await (await conn.execute("SELECT * FROM tool_index_snapshot WHERE index_version = %s;", (active_version,))).fetchall()
+                for r in await (
+                    await conn.execute(
+                        "SELECT * FROM tool_index_snapshot WHERE index_version = %s AND change_type <> 'disabled';",
+                        (active_version,),
+                    )
+                ).fetchall()
             }
             registry_rows = {
                 r["tool_name"]: r
@@ -159,8 +160,9 @@ async def stage_server_sync(
             applied_param_patches: dict[str, dict[str, Any]] = {}
             tool_eval_cases: list[dict[str, Any]] = []
 
-            # 审批策略：已有工具保留平台配置；首次接入默认 False，仅显式配置审批的工具拦截
-            require_approval = bool(prev["require_approval"]) if prev is not None else False
+            # 运行配置（审批/缓存/启停）归权威 tool_registry；已有工具优先读取 tool_registry 最新值，首次接入取安全默认
+            runtime_src = prev_reg if prev_reg is not None else prev_live
+            require_approval = bool(runtime_src["require_approval"]) if runtime_src is not None else False
             raw_same = bool(prev and prev["raw_description"] == raw_desc and prev["raw_schema_hash"] == raw_schema_hash)
             if raw_same and not force:
                 governance_mode = "reused_cached_rewrite"
@@ -208,10 +210,10 @@ async def stage_server_sync(
                 tdesc, tschema, tconstraints = norm["description"], norm["input_schema"], norm["constraints"]
                 stripped_reserved = norm["stripped_reserved_fields"]
                 applied_param_patches = norm["applied_param_patches"]
-            cacheable = bool(prev["cacheable"]) if prev else False
-            cache_ttl_sec = int(prev["cache_ttl_sec"]) if prev else 0
-            cache_scope = (prev.get("cache_scope") if prev else None) or "private"
-            ce_type, ce_arg = (prev.get("cache_entity_type"), prev.get("cache_entity_arg")) if prev else (None, None)
+            cacheable = bool(runtime_src["cacheable"]) if runtime_src else False
+            cache_ttl_sec = int(runtime_src["cache_ttl_sec"]) if runtime_src else 0
+            cache_scope = (runtime_src.get("cache_scope") if runtime_src else None) or "private"
+            ce_type, ce_arg = (runtime_src.get("cache_entity_type"), runtime_src.get("cache_entity_arg")) if runtime_src else (None, None)
 
             eff_desc = desc_override or tdesc
             new_shash = compute_schema_hash(tschema, policy.stripped_fields)
@@ -232,6 +234,12 @@ async def stage_server_sync(
                 if (reuse_prev_chash and prev is not None and eff_desc == prev_eff_desc)
                 else compute_tool_content_hash(emb_text, settings.embedding_model)
             )
+            was_published = bool(prev_reg is not None and prev_reg.get("first_published_at") is not None)
+            live_runtime_enabled = (
+                bool(prev_reg["is_enabled"])
+                if prev_reg is not None
+                else (True if prev_live is None else bool(prev_live["is_enabled"]))
+            )
             rec: dict[str, Any] = {
                 "tool_name": tname, "server_name": server.server_name,
                 "category": category, "require_approval": require_approval, "description": tdesc, "description_override": desc_override,
@@ -240,15 +248,16 @@ async def stage_server_sync(
                 "examples": (prev or {}).get("examples") or [], "constraints": tconstraints,
                 "cacheable": cacheable, "cache_ttl_sec": cache_ttl_sec, "cache_entity_type": ce_type,
                 "cache_entity_arg": ce_arg, "cache_scope": cache_scope,
-                "is_enabled": True if prev_live is None else bool(prev_live["is_enabled"]),
+                "is_enabled": live_runtime_enabled if (prev_live is not None or was_published) else True,
                 "target_roles": roles, "content_hash": chash, "emb_text": emb_text, "prev_live": prev_live,
             }
 
             change_reasons: list[str] = []
             skip_reason: str | None = None
             if is_new:
+                # 曾发布后下架的工具被下游重新提供时，绝不能跳过，必须走正常候选快照 -> 评测 -> 发布流程恢复
                 same_iso = bool(
-                    not force and prev_reg
+                    not force and not was_published and prev_reg
                     and prev_reg["raw_description"] == raw_desc and prev_reg["raw_schema_hash"] == raw_schema_hash
                     and prev_reg["content_hash"] == chash and (prev_reg.get("schema_hash") or "") == new_shash
                     and target_roles is None
@@ -260,7 +269,7 @@ async def stage_server_sync(
                     change_type, status_badge = "added", "added"
                     change_reasons = [
                         label for label, cond in (
-                            ("new_tool", True),
+                            ("reintroduced_tool" if was_published else "new_tool", True),
                             ("force_sync", force),
                             ("raw_description_changed", bool(prev_reg and prev_reg["raw_description"] != raw_desc)),
                             ("raw_schema_changed", bool(prev_reg and prev_reg["raw_schema_hash"] != raw_schema_hash)),
@@ -285,7 +294,6 @@ async def stage_server_sync(
                         ("schema_hash_changed", (prev_live.get("schema_hash") or "") != new_shash),
                         ("content_hash_changed", prev_live["content_hash"] != chash),
                         ("category_changed", prev_live["category"] != category),
-                        ("require_approval_changed", bool(prev_live["require_approval"]) != require_approval),
                         ("effective_description_changed", prev_live["effective_description"] != eff_desc),
                         ("description_changed", prev_live["description"] != tdesc),
                         ("raw_description_changed", prev_live["raw_description"] != raw_desc),
@@ -296,7 +304,7 @@ async def stage_server_sync(
                 if not change_reasons:
                     unchanged_count += 1
                     change_type, embedding_action = "unchanged", "skipped"
-                    manual_disabled = not bool(prev_live["is_enabled"])
+                    manual_disabled = not live_runtime_enabled
                     status_badge = "disabled_manual" if manual_disabled else "unchanged"
                     skip_reason = "manual_disabled_preserved" if manual_disabled else "unchanged_live_dual_hash"
                 else:
@@ -324,7 +332,7 @@ async def stage_server_sync(
                 "security_normalization": {
                     "stripped_reserved_fields": stripped_reserved, "cache_scope": cache_scope,
                     "cacheable": cacheable, "cache_ttl_sec": cache_ttl_sec,
-                    "isolated_registry_enabled": False if is_new else bool(prev_live["is_enabled"]),
+                    "isolated_registry_enabled": False if is_new else live_runtime_enabled,
                 },
                 "candidate_eval_cases": tool_eval_cases,
             }
@@ -338,7 +346,7 @@ async def stage_server_sync(
         missing_disabled = (
             sorted(
                 n for n, r in active_rows.items()
-                if r["server_name"] == server.server_name and bool(r["is_enabled"]) and n not in remote_names
+                if r["server_name"] == server.server_name and r["change_type"] != "disabled" and n not in remote_names
             )
             if disable_missing
             else []
@@ -485,8 +493,6 @@ async def watch_mcp_server(
     async with managed_control_deps(pool=pool, redis_client=redis_client, embeddings=embeddings, need_embeddings=True) as (
         settings, eff_pool, eff_redis, eff_emb
     ):
-        await ensure_tables(eff_pool, settings.embedding_dim)
-        await sync_servers_to_db(eff_pool)
         server = await get_server_by_name(eff_pool, server_name)
         if server is None:
             raise ValueError(f"未在 mcp_server 表中找到下游服务: {server_name}")

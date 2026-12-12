@@ -30,8 +30,9 @@ from backend.control.api.jobs import GovernanceJobManager, JobConflictError
 from backend.control.api.routes_chat import router as chat_router
 from backend.control.api.routes_governance import router as governance_router
 from backend.control.evaluation.retrieval import EXTRA_CAPTURE_CACHE_PATH, SNAPSHOT_PATH
-from backend.control.registry import sync_servers_to_db
+from backend.control.release import ReleaseConflictError
 from backend.core.database import (
+    PostCommitSyncError,
     create_embeddings,
     create_pg_pool,
     create_redis_client,
@@ -60,7 +61,6 @@ class WebApiContext:
     embeddings: OpenAIEmbeddings
     policy_engine: PolicyEngine
     jobs: GovernanceJobManager
-    servers_config_path: Path
     snapshot_path: Path
     extra_cache_path: Path
 
@@ -100,7 +100,6 @@ def _mount_frontend_spa(app: FastAPI, dist_dir: Path) -> None:
 
 def create_web_api_app(
     *,
-    servers_config_path: Path | None = None,
     snapshot_path: Path | None = None,
     extra_cache_path: Path | None = None,
     mount_gateway: bool = False,
@@ -108,13 +107,12 @@ def create_web_api_app(
     embedded_in_langgraph: bool = False,
     frontend_dist_dir: Path | None = None,
 ) -> FastAPI:
-    """构造控制面 FastAPI 应用（支持独立控制面模式与统一平台挂载模式）。"""
+    """构造控制面 FastAPI 应用（支持独立控制面模式与统一平台挂载模式；日常启动绝不从 YAML 覆盖数据库）。"""
 
     @asynccontextmanager
     async def web_api_lifespan(app: FastAPI):
         settings = get_settings()
         setup_logging(settings.log_level)
-        eff_servers_path = servers_config_path or settings.mcp_servers_config_path
         eff_snapshot_path = snapshot_path or SNAPSHOT_PATH
         eff_extra_cache_path = extra_cache_path or EXTRA_CAPTURE_CACHE_PATH
 
@@ -125,8 +123,6 @@ def create_web_api_app(
         jobs = GovernanceJobManager()
         try:
             await ensure_tables(pool, settings.embedding_dim)
-            if servers_config_path is None:
-                await sync_servers_to_db(pool)
             await policy_engine.start_invalidation_listener()
             app.state.ctx = WebApiContext(
                 settings=settings,
@@ -135,7 +131,6 @@ def create_web_api_app(
                 embeddings=embeddings,
                 policy_engine=policy_engine,
                 jobs=jobs,
-                servers_config_path=eff_servers_path,
                 snapshot_path=eff_snapshot_path,
                 extra_cache_path=eff_extra_cache_path,
             )
@@ -191,6 +186,31 @@ def create_web_api_app(
                 "error_type": "JobConflictError",
                 "message": str(exc),
                 "detail": {"running_job_id": exc.running_job_id},
+            },
+        )
+
+    @app.exception_handler(ReleaseConflictError)
+    async def _handle_release_conflict(_request: Request, exc: ReleaseConflictError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "error_type": type(exc).__name__,
+                "message": str(exc),
+                "detail": None,
+            },
+        )
+
+    @app.exception_handler(PostCommitSyncError)
+    async def _handle_post_commit_sync_error(_request: Request, exc: PostCommitSyncError) -> JSONResponse:
+        logger.error("PostgreSQL 已提交但 Redis 副本同步失败: {}", exc)
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content={
+                "error_type": "PostCommitSyncError",
+                "committed": True,
+                "committed_result": exc.committed_result,
+                "message": str(exc),
+                "detail": exc.committed_result,
             },
         )
 

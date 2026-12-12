@@ -1,7 +1,8 @@
-"""基于 FastMCP 原生 JWTVerifier / RSAKeyPair 的网关鉴权与 Token 签发辅助。"""
+"""基于 FastMCP 原生 JWTVerifier / RSAKeyPair 的网关鉴权、PG 持久化吊销与 Token 签发辅助。"""
 
 from __future__ import annotations
 
+import math
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -11,8 +12,10 @@ import redis.asyncio as aioredis
 from fastmcp.server.auth import AccessToken
 from fastmcp.server.auth.providers.jwt import JWTVerifier, RSAKeyPair
 from loguru import logger
+from psycopg_pool import AsyncConnectionPool
 from pydantic import SecretStr
 
+from backend.core.database import PostCommitSyncError
 from backend.core.settings import Settings, get_settings
 
 DEFAULT_TENANT_ID = "t_demo"
@@ -26,16 +29,58 @@ TEST_USER_PROFILES: dict[str, dict[str, Any]] = {
 }
 
 
+async def is_jwt_revoked(
+    jti: str,
+    *,
+    pool: AsyncConnectionPool | None,
+    redis_client: aioredis.Redis | None,
+) -> bool:
+    """检查 jti 是否已吊销：先查 Redis 加速键，键缺失时必查 PostgreSQL `jwt_revocation` 并回填 Redis。
+
+    严禁把 Redis 键缺失（如 LRU 淘汰）解释为未吊销；Redis 或 PG 调用失败直接向上抛出真实异常。
+    """
+    clean_jti = jti.strip()
+    if not clean_jti:
+        return False
+
+    redis_key = f"{JWT_REVOKED_PREFIX}{clean_jti}"
+    if redis_client is not None:
+        cached = await redis_client.get(redis_key)
+        if cached == "1":
+            return True
+
+    if pool is not None:
+        async with pool.connection() as conn:
+            row = await (
+                await conn.execute(
+                    """
+                    SELECT EXTRACT(EPOCH FROM (expires_at - NOW())) AS remaining_sec
+                    FROM jwt_revocation
+                    WHERE jti = %s AND expires_at > NOW();
+                    """,
+                    (clean_jti,),
+                )
+            ).fetchone()
+        if row is not None:
+            remaining = max(1, int(math.ceil(float(row["remaining_sec"] or 1.0))))
+            if redis_client is not None:
+                await redis_client.set(redis_key, "1", ex=remaining)
+            return True
+    return False
+
+
 class GatewayJWTVerifier(JWTVerifier):
-    """在 FastMCP 原生 JWTVerifier 基础上补充必填声明校验与 Redis jti 秒级吊销检查。"""
+    """在 FastMCP 原生 JWTVerifier 基础上补充必填声明校验与 PG 权威 + Redis 加速的 jti 吊销检查。"""
 
     def __init__(
         self,
         *,
+        pool_getter: Callable[[], AsyncConnectionPool | None] | None = None,
         redis_getter: Callable[[], aioredis.Redis | None] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
+        self._pool_getter = pool_getter
         self._redis_getter = redis_getter
 
     async def load_access_token(self, token: str) -> AccessToken | None:
@@ -54,9 +99,14 @@ class GatewayJWTVerifier(JWTVerifier):
             return None
 
         jti = str(claims.get("jti") or "").strip()
-        if jti and self._redis_getter is not None:
-            redis_client = self._redis_getter()
-            if redis_client is not None and await redis_client.exists(f"{JWT_REVOKED_PREFIX}{jti}"):
+        if jti and (self._pool_getter is not None or self._redis_getter is not None):
+            pool = self._pool_getter() if self._pool_getter is not None else None
+            redis_client = self._redis_getter() if self._redis_getter is not None else None
+            if self._pool_getter is not None and pool is None:
+                raise RuntimeError("网关 PostgreSQL 连接池尚未就绪，无法核验 JWT 吊销状态")
+            if self._redis_getter is not None and redis_client is None:
+                raise RuntimeError("网关 Redis 客户端尚未就绪，无法核验 JWT 吊销状态")
+            if await is_jwt_revoked(jti, pool=pool, redis_client=redis_client):
                 logger.info("JWT 已被吊销 (sub={}, jti={})", claims.get("sub"), jti)
                 return None
 
@@ -77,6 +127,7 @@ def _resolve_public_key(settings: Settings) -> str | None:
 def build_jwt_verifier(
     settings: Settings | None = None,
     *,
+    pool_getter: Callable[[], AsyncConnectionPool | None] | None = None,
     redis_getter: Callable[[], aioredis.Redis | None] | None = None,
 ) -> GatewayJWTVerifier:
     """按配置构造网关 JWT 验签器；未配置 JWKS 或公钥时直接报错。"""
@@ -91,15 +142,45 @@ def build_jwt_verifier(
         issuer=cfg.jwt_issuer.strip() or None,
         audience=cfg.jwt_audience.strip() or None,
         algorithm=cfg.jwt_algorithm.strip() or "RS256",
+        pool_getter=pool_getter,
         redis_getter=redis_getter,
     )
 
 
-async def revoke_jwt(redis_client: aioredis.Redis, jti: str, ttl_sec: int = 900) -> None:
-    """将指定 jti 写入 Redis 吊销列表。"""
-    if not jti.strip():
+async def revoke_jwt(
+    pool: AsyncConnectionPool,
+    redis_client: aioredis.Redis | None,
+    jti: str,
+    ttl_sec: int = 900,
+    *,
+    reason: str = "",
+) -> None:
+    """将指定 jti 持久化写入 PostgreSQL `jwt_revocation`，提交后再刷新 Redis 加速键。"""
+    clean_jti = jti.strip()
+    if not clean_jti:
         raise ValueError("jti 不能为空")
-    await redis_client.set(f"{JWT_REVOKED_PREFIX}{jti.strip()}", "1", ex=max(1, int(ttl_sec)))
+    ttl = max(1, int(ttl_sec))
+    async with pool.connection() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                """
+                INSERT INTO jwt_revocation (jti, expires_at, revoked_at, reason)
+                VALUES (%s, NOW() + (%s * INTERVAL '1 second'), NOW(), %s)
+                ON CONFLICT (jti) DO UPDATE SET
+                    expires_at = GREATEST(jwt_revocation.expires_at, EXCLUDED.expires_at),
+                    revoked_at = NOW(),
+                    reason = COALESCE(NULLIF(EXCLUDED.reason, ''), jwt_revocation.reason);
+                """,
+                (clean_jti, ttl, reason.strip()),
+            )
+    if redis_client is not None:
+        try:
+            await redis_client.set(f"{JWT_REVOKED_PREFIX}{clean_jti}", "1", ex=ttl)
+        except Exception as exc:
+            raise PostCommitSyncError(
+                f"JWT 吊销记录 jti={clean_jti} 已写入 PostgreSQL，但刷新 Redis 加速键失败: {type(exc).__name__}: {exc}",
+                committed_result={"jti": clean_jti, "ttl_sec": ttl},
+            ) from exc
 
 
 def ensure_dev_keypair(private_path: Path, public_path: Path) -> RSAKeyPair:
@@ -137,6 +218,7 @@ def issue_access_token(
     *,
     user_id: str,
     roles: Sequence[str],
+    tenant_id: str = DEFAULT_TENANT_ID,
     settings: Settings | None = None,
     expires_in_seconds: int | None = None,
     jti: str | None = None,
@@ -146,6 +228,7 @@ def issue_access_token(
     clean_roles = [r.strip() for r in roles if r and r.strip()]
     if not clean_roles:
         raise ValueError("roles 不能为空")
+    clean_tenant = (tenant_id or "").strip() or DEFAULT_TENANT_ID
     pair = load_signing_keypair(cfg)
     return pair.create_token(
         subject=user_id.strip(),
@@ -153,7 +236,7 @@ def issue_access_token(
         audience=cfg.jwt_audience.strip() or None,
         expires_in_seconds=cfg.jwt_token_ttl_sec if expires_in_seconds is None else expires_in_seconds,
         additional_claims={
-            "tenant_id": DEFAULT_TENANT_ID,
+            "tenant_id": clean_tenant,
             "roles": clean_roles,
             "jti": jti or f"tok_{uuid.uuid4().hex[:16]}",
         },
@@ -163,6 +246,7 @@ def issue_access_token(
 def issue_profile_token(
     profile: str,
     *,
+    tenant_id: str = DEFAULT_TENANT_ID,
     settings: Settings | None = None,
     expires_in_seconds: int | None = None,
     jti: str | None = None,
@@ -175,6 +259,7 @@ def issue_profile_token(
     token = issue_access_token(
         user_id=info["user_id"],
         roles=info["roles"],
+        tenant_id=tenant_id,
         settings=settings,
         expires_in_seconds=expires_in_seconds,
         jti=jti,

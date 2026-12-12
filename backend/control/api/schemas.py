@@ -86,13 +86,15 @@ class PromoteRequest(BaseModel):
     """步骤 ⑤：发布上线请求。"""
 
     target_version: str = Field(min_length=1)
+    expected_active_version: str | None = None
     keep_recent_versions: int = Field(default=5, ge=1, le=50)
 
 
 class RollbackRequest(BaseModel):
-    """一键回滚版本请求（target_version 省略时回滚至上一版本）。"""
+    """一键回滚版本请求（target_version 省略时回滚至 PostgreSQL 记录的上一正式版本）。"""
 
     target_version: str | None = None
+    expected_active_version: str | None = None
 
 
 class ToggleToolRequest(BaseModel):

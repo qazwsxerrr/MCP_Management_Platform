@@ -1,9 +1,18 @@
-"""PostgreSQL (pgvector + 默认 dict_row)、Redis 与在线 Embedding 客户端工厂。"""
+"""PostgreSQL (pgvector + 默认 dict_row)、Redis 副本/通知与在线 Embedding 客户端工厂。
+
+数据归属边界（03 文档）：
+- PostgreSQL `gateway_runtime_state` 是正式版本、上一正式版本、`registry_version`、`perm_version` 的唯一权威来源；
+- Redis 仅保存可重建的版本副本与变更通知；当副本键因 LRU 淘汰缺失时，从 PostgreSQL 核实并重建；
+- Redis/PostgreSQL 真实连接或操作失败必须直接抛出真实异常，严禁静默降级。
+"""
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
+import json
 import sys
+from typing import Any
 
 import redis.asyncio as aioredis
 from langchain_openai import OpenAIEmbeddings
@@ -17,8 +26,35 @@ from backend.core.settings import Settings, get_settings
 REGISTRY_VERSION_KEY = "mcp:registry_version"
 PERM_VERSION_KEY = "mcp:perm_version"
 POLICY_CHANGED_CHANNEL = "mcp:policy_changed"
+RUNTIME_CHANGED_CHANNEL = "mcp:runtime_changed"
 ACTIVE_INDEX_VERSION_KEY = "mcp:active_index_version"
 PREV_INDEX_VERSION_KEY = "mcp:prev_index_version"
+
+
+@dataclass(frozen=True)
+class RuntimeVersionState:
+    """网关与控制面共享的正式运行版本状态（以 PostgreSQL gateway_runtime_state 为唯一权威）。"""
+
+    active_index_version: str
+    prev_index_version: str | None
+    registry_version: int
+    perm_version: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "active_index_version": self.active_index_version,
+            "prev_index_version": self.prev_index_version,
+            "registry_version": self.registry_version,
+            "perm_version": self.perm_version,
+        }
+
+
+class PostCommitSyncError(RuntimeError):
+    """PostgreSQL 正式事务已提交生效，但提交后的 Redis 副本刷新或广播通知失败。"""
+
+    def __init__(self, message: str, *, committed_result: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.committed_result = committed_result
 
 
 def ensure_selector_event_loop_on_windows() -> None:
@@ -89,65 +125,339 @@ def create_reranker(settings: Settings | None = None):
     )
 
 
-async def get_registry_version(redis_client: aioredis.Redis) -> str:
-    """读取工具注册表当前版本号（用于检索缓存与 BM25 内存快照逻辑失效）。"""
-    val = await redis_client.get(REGISTRY_VERSION_KEY)
-    return str(val) if val is not None else "0"
-
-
-async def bump_registry_version(redis_client: aioredis.Redis) -> int:
-    """递增工具注册表版本号，毫秒级逻辑失效所有网关检索缓存与 BM25 快照。"""
-    new_ver = int(await redis_client.incr(REGISTRY_VERSION_KEY))
-    logger.info("已递增 Redis 工具注册表版本号: {}={}", REGISTRY_VERSION_KEY, new_ver)
-    return new_ver
-
-
-async def get_perm_version(redis_client: aioredis.Redis) -> str:
-    """读取权限策略当前版本号（用于本地策略缓存与检索缓存逻辑失效）。"""
-    val = await redis_client.get(PERM_VERSION_KEY)
-    return str(val) if val is not None else "0"
-
-
-async def bump_perm_version(redis_client: aioredis.Redis) -> int:
-    """递增权限策略版本号并通过 Redis Pub/Sub 广播失效事件。"""
-    new_ver = int(await redis_client.incr(PERM_VERSION_KEY))
-    await redis_client.publish(POLICY_CHANGED_CHANNEL, str(new_ver))
-    logger.info("已递增并广播权限策略版本号: {}={}", PERM_VERSION_KEY, new_ver)
-    return new_ver
-
-
-async def get_active_index_version(redis_client: aioredis.Redis) -> str:
-    """读取当前线上生效的影子索引版本号（缺失直接报错，禁止隐式降级）。"""
-    val = await redis_client.get(ACTIVE_INDEX_VERSION_KEY)
-    if not val or not str(val).strip():
+def _row_to_runtime_state(row: dict[str, Any] | None) -> RuntimeVersionState:
+    if row is None:
         raise RuntimeError(
-            f"Redis 缺少生效索引版本键 {ACTIVE_INDEX_VERSION_KEY}，请先运行 python -m backend.cli.seed 初始化。"
+            "PostgreSQL gateway_runtime_state 缺少正式版本记录，请先核实正式版本并完成显式初始化（严禁猜测版本或自动运行 seed）。"
         )
-    return str(val).strip()
+    active_ver = str(row.get("active_index_version") or "").strip()
+    if not active_ver:
+        raise RuntimeError("PostgreSQL gateway_runtime_state.active_index_version 为空")
+    raw_prev = row.get("prev_index_version")
+    prev_ver = str(raw_prev).strip() if raw_prev and str(raw_prev).strip() else None
+    return RuntimeVersionState(
+        active_index_version=active_ver,
+        prev_index_version=prev_ver,
+        registry_version=int(row["registry_version"]),
+        perm_version=int(row["perm_version"]),
+    )
 
 
-async def get_prev_index_version(redis_client: aioredis.Redis) -> str | None:
-    """读取上一次切流前的生效索引版本号（用于一键回滚）。"""
-    val = await redis_client.get(PREV_INDEX_VERSION_KEY)
-    return str(val).strip() if val and str(val).strip() else None
-
-
-async def set_active_index_version(
-    redis_client: aioredis.Redis,
-    index_version: str,
+async def read_runtime_state_from_pg(
+    pool: AsyncConnectionPool,
     *,
-    record_previous: bool = True,
-) -> tuple[str | None, str]:
-    """原子切换 Redis 当前生效索引版本指针，并按需记录上一版本供秒级回滚。"""
-    target = index_version.strip()
-    if not target:
-        raise ValueError("index_version 不能为空")
-    old_raw = await redis_client.get(ACTIVE_INDEX_VERSION_KEY)
-    old_ver = str(old_raw).strip() if old_raw and str(old_raw).strip() else None
-    async with redis_client.pipeline(transaction=True) as pipe:
-        if record_previous and old_ver and old_ver != target:
-            pipe.set(PREV_INDEX_VERSION_KEY, old_ver)
-        pipe.set(ACTIVE_INDEX_VERSION_KEY, target)
-        await pipe.execute()
-    logger.info("已切换线上生效索引版本: {} -> {}", old_ver or "<none>", target)
-    return old_ver, target
+    conn: Any | None = None,
+    for_update: bool = False,
+) -> RuntimeVersionState:
+    """直接从 PostgreSQL 权威表读取当前正式版本与运行版本号（可选行锁用于事务串行化）。"""
+    sql = (
+        "SELECT active_index_version, prev_index_version, registry_version, perm_version "
+        "FROM gateway_runtime_state WHERE id = 1"
+        + (" FOR UPDATE;" if for_update else ";")
+    )
+    if conn is not None:
+        row = await (await conn.execute(sql)).fetchone()
+    else:
+        async with pool.connection() as pooled_conn:
+            row = await (await pooled_conn.execute(sql)).fetchone()
+    return _row_to_runtime_state(row)
+
+
+_SYNC_RUNTIME_STATE_LUA = """
+local cur_active = redis.call('GET', KEYS[1])
+local cur_prev   = redis.call('GET', KEYS[2])
+local cur_reg_s  = redis.call('GET', KEYS[3])
+local cur_perm_s = redis.call('GET', KEYS[4])
+
+local new_reg       = tonumber(ARGV[3])
+local new_perm      = tonumber(ARGV[4])
+local allow_equal   = (ARGV[5] == '1')
+local allow_rebuild = (ARGV[6] == '1')
+
+local cur_reg  = cur_reg_s  and tonumber(cur_reg_s)  or nil
+local cur_perm = cur_perm_s and tonumber(cur_perm_s) or nil
+
+if (cur_reg ~= nil and new_reg < cur_reg) or (cur_perm ~= nil and new_perm < cur_perm) then
+    return {0, cur_active or '', cur_prev or '', cur_reg_s or '', cur_perm_s or ''}
+end
+
+local all_present = (cur_active ~= false) and (cur_active ~= '')
+    and (cur_prev ~= false) and (cur_reg ~= nil) and (cur_perm ~= nil)
+
+if (not all_present) and (not allow_rebuild) then
+    return {-1, cur_active or '', cur_prev or '', cur_reg_s or '', cur_perm_s or ''}
+end
+
+if all_present and new_reg == cur_reg and new_perm == cur_perm and (not allow_equal) then
+    return {0, cur_active, cur_prev, cur_reg_s, cur_perm_s}
+end
+
+redis.call('SET', KEYS[1], ARGV[1])
+redis.call('SET', KEYS[2], ARGV[2])
+redis.call('SET', KEYS[3], ARGV[3])
+redis.call('SET', KEYS[4], ARGV[4])
+if ARGV[7] == '1' then
+    redis.call('PUBLISH', ARGV[8], ARGV[4])
+end
+if ARGV[9] == '1' then
+    redis.call('PUBLISH', ARGV[10], ARGV[11])
+end
+return {1, ARGV[1], ARGV[2], ARGV[3], ARGV[4]}
+"""
+
+
+async def read_runtime_state_from_redis(redis_client: aioredis.Redis) -> RuntimeVersionState | None:
+    """只读读取 Redis 运行版本副本；任意键缺失或格式损坏返回 None，Redis 真实故障直接抛异常。"""
+    raw_active, raw_prev, raw_reg, raw_perm = await redis_client.mget(
+        ACTIVE_INDEX_VERSION_KEY,
+        PREV_INDEX_VERSION_KEY,
+        REGISTRY_VERSION_KEY,
+        PERM_VERSION_KEY,
+    )
+    if (
+        raw_active is not None
+        and raw_prev is not None
+        and raw_reg is not None
+        and raw_perm is not None
+        and str(raw_active).strip()
+        and str(raw_reg).strip().isdigit()
+        and str(raw_perm).strip().isdigit()
+    ):
+        prev_clean = str(raw_prev).strip() or None
+        return RuntimeVersionState(
+            active_index_version=str(raw_active).strip(),
+            prev_index_version=prev_clean,
+            registry_version=int(str(raw_reg).strip()),
+            perm_version=int(str(raw_perm).strip()),
+        )
+    return None
+
+
+async def sync_runtime_state_to_redis(
+    redis_client: aioredis.Redis,
+    state: RuntimeVersionState,
+    *,
+    pool: AsyncConnectionPool | None = None,
+    notify_policy: bool = False,
+    notify_runtime: bool = False,
+    event_type: str = "sync",
+    allow_equal: bool = False,
+    allow_rebuild: bool = False,
+) -> bool:
+    """原子版本比较后将 PostgreSQL 已提交的权威状态写入 Redis 副本，并按需广播失效通知。
+
+    - 普通增量更新（`allow_rebuild=False`）仅在 4 个版本键均齐全且新版本不倒退时才覆写；
+      若检测到任一副本键缺失（LRU 淘汰），绝不拿调用方携带的可能延迟旧状态填空：
+      传入 `pool` 时当场回查 PostgreSQL 最新权威状态重建，否则直接拒绝返回 False；
+    - 权威重建/初始化（`allow_rebuild=True`）仍保留现存键的单调防倒退校验，避免并发重建倒退；
+    - 正常回滚时索引版本回到历史版本，但 `registry_version` 继续单调递增，可正常写入；
+    - Redis 调用失败时直接抛出真实异常，严禁吞错。
+    """
+    runtime_payload = json.dumps({"event": event_type, **state.to_dict()}, ensure_ascii=False)
+    res = await redis_client.eval(
+        _SYNC_RUNTIME_STATE_LUA,
+        4,
+        ACTIVE_INDEX_VERSION_KEY,
+        PREV_INDEX_VERSION_KEY,
+        REGISTRY_VERSION_KEY,
+        PERM_VERSION_KEY,
+        state.active_index_version,
+        state.prev_index_version or "",
+        str(state.registry_version),
+        str(state.perm_version),
+        "1" if allow_equal else "0",
+        "1" if allow_rebuild else "0",
+        "1" if notify_policy else "0",
+        POLICY_CHANGED_CHANNEL,
+        "1" if notify_runtime else "0",
+        RUNTIME_CHANGED_CHANNEL,
+        runtime_payload,
+    )
+    code = int(res[0]) if res else 0
+    if code == 1:
+        return True
+    if code == -1:
+        if pool is not None:
+            fresh_state = await read_runtime_state_from_pg(pool)
+            logger.warning(
+                "普通 Redis 副本更新发现版本键缺失 (event={}), 放弃写入调用方状态(active={}, reg={}, perm={})，"
+                "改用 PostgreSQL 最新权威状态重建(active={}, reg={}, perm={})",
+                event_type,
+                state.active_index_version,
+                state.registry_version,
+                state.perm_version,
+                fresh_state.active_index_version,
+                fresh_state.registry_version,
+                fresh_state.perm_version,
+            )
+            return await sync_runtime_state_to_redis(
+                redis_client,
+                fresh_state,
+                notify_policy=notify_policy,
+                notify_runtime=notify_runtime,
+                event_type=f"{event_type}:rebuild",
+                allow_equal=True,
+                allow_rebuild=True,
+            )
+        logger.warning(
+            "跳过普通 Redis 副本更新 (event={}): 副本键缺失且未提供 PostgreSQL 权威连接，拒绝用调用方状态(active={}, reg={}, perm={})补齐",
+            event_type,
+            state.active_index_version,
+            state.registry_version,
+            state.perm_version,
+        )
+        return False
+
+    logger.warning(
+        "跳过过期或重复的 Redis 运行版本副本写入 (event={}): 尝试写入 active={}, reg={}, perm={}；当前 Redis 为 active={}, reg={}, perm={}",
+        event_type,
+        state.active_index_version,
+        state.registry_version,
+        state.perm_version,
+        res[1] if res and len(res) > 1 else None,
+        res[3] if res and len(res) > 3 else None,
+        res[4] if res and len(res) > 4 else None,
+    )
+    return False
+
+
+async def resync_runtime_state_to_redis(
+    pool: AsyncConnectionPool,
+    redis_client: aioredis.Redis,
+    *,
+    notify_policy: bool = True,
+    notify_runtime: bool = True,
+) -> RuntimeVersionState:
+    """仅从 PostgreSQL 权威状态补同步 Redis 副本并重发通知（不递增版本号、不重新发布、不倒退副本）。"""
+    state = await read_runtime_state_from_pg(pool)
+    await sync_runtime_state_to_redis(
+        redis_client,
+        state,
+        notify_policy=notify_policy,
+        notify_runtime=notify_runtime,
+        event_type="resync",
+        allow_equal=True,
+        allow_rebuild=True,
+    )
+    logger.info(
+        "已从 PostgreSQL 权威状态补同步 Redis 副本: active={}, prev={}, reg={}, perm={}",
+        state.active_index_version,
+        state.prev_index_version,
+        state.registry_version,
+        state.perm_version,
+    )
+    return state
+
+
+async def get_runtime_state(
+    pool: AsyncConnectionPool,
+    redis_client: aioredis.Redis,
+) -> RuntimeVersionState:
+    """读取一致的正式运行版本状态：优先读 Redis 副本；若任一副本键被淘汰缺失则从 PostgreSQL 核实并原子重建。
+
+    严格区分：
+    - Redis 连接/调用失败 -> 直接抛出真实异常（绝不静默降级）；
+    - Redis 可访问但副本键缺失（值为 None）或格式损坏 -> 查 PostgreSQL 权威表并回填 Redis 副本。
+    """
+    cached = await read_runtime_state_from_redis(redis_client)
+    if cached is not None:
+        return cached
+
+    state = await read_runtime_state_from_pg(pool)
+    await sync_runtime_state_to_redis(
+        redis_client, state, event_type="rebuild", allow_equal=True, allow_rebuild=True
+    )
+    logger.warning(
+        "检测到 Redis 运行版本副本键缺失，已从 PostgreSQL 核实并重建: active={}, prev={}, reg={}, perm={}",
+        state.active_index_version,
+        state.prev_index_version,
+        state.registry_version,
+        state.perm_version,
+    )
+    return state
+
+
+async def get_registry_version(pool: AsyncConnectionPool, redis_client: aioredis.Redis) -> str:
+    """读取工具注册表当前权威版本号（用于元数据缓存、检索缓存与 BM25 快照逻辑失效）。"""
+    return str((await get_runtime_state(pool, redis_client)).registry_version)
+
+
+async def get_perm_version(pool: AsyncConnectionPool, redis_client: aioredis.Redis) -> str:
+    """读取权限策略当前权威版本号。"""
+    return str((await get_runtime_state(pool, redis_client)).perm_version)
+
+
+async def get_active_index_version(pool: AsyncConnectionPool, redis_client: aioredis.Redis) -> str:
+    """读取当前正式生效索引版本号（以 PostgreSQL 为权威，Redis 仅作可重建副本）。"""
+    return (await get_runtime_state(pool, redis_client)).active_index_version
+
+
+async def get_prev_index_version(pool: AsyncConnectionPool, redis_client: aioredis.Redis) -> str | None:
+    """读取上一正式版本索引号（用于回滚；以 PostgreSQL 为权威）。"""
+    return (await get_runtime_state(pool, redis_client)).prev_index_version
+
+
+async def bump_registry_version(
+    pool: AsyncConnectionPool,
+    redis_client: aioredis.Redis,
+    *,
+    event_type: str = "registry_bump",
+) -> int:
+    """在 PostgreSQL 事务内递增 registry_version，提交成功后刷新 Redis 副本并广播运行时变更事件。"""
+    async with pool.connection() as conn:
+        async with conn.transaction():
+            row = await (
+                await conn.execute(
+                    """
+                    UPDATE gateway_runtime_state
+                    SET registry_version = registry_version + 1, updated_at = NOW()
+                    WHERE id = 1
+                    RETURNING active_index_version, prev_index_version, registry_version, perm_version;
+                    """
+                )
+            ).fetchone()
+            new_state = _row_to_runtime_state(row)
+    try:
+        await sync_runtime_state_to_redis(
+            redis_client, new_state, pool=pool, notify_policy=False, notify_runtime=True, event_type=event_type
+        )
+    except Exception as exc:
+        raise PostCommitSyncError(
+            f"PostgreSQL registry_version={new_state.registry_version} 已提交，但 Redis 副本刷新/通知失败: {type(exc).__name__}: {exc}",
+            committed_result=new_state.to_dict(),
+        ) from exc
+    logger.info("已递增权威工具注册表版本号: registry_version={}", new_state.registry_version)
+    return new_state.registry_version
+
+
+async def bump_perm_version(
+    pool: AsyncConnectionPool,
+    redis_client: aioredis.Redis,
+    *,
+    event_type: str = "policy_bump",
+) -> int:
+    """在 PostgreSQL 事务内递增 perm_version，提交成功后刷新 Redis 副本并广播权限失效事件。"""
+    async with pool.connection() as conn:
+        async with conn.transaction():
+            row = await (
+                await conn.execute(
+                    """
+                    UPDATE gateway_runtime_state
+                    SET perm_version = perm_version + 1, updated_at = NOW()
+                    WHERE id = 1
+                    RETURNING active_index_version, prev_index_version, registry_version, perm_version;
+                    """
+                )
+            ).fetchone()
+            new_state = _row_to_runtime_state(row)
+    try:
+        await sync_runtime_state_to_redis(
+            redis_client, new_state, pool=pool, notify_policy=True, notify_runtime=True, event_type=event_type
+        )
+    except Exception as exc:
+        raise PostCommitSyncError(
+            f"PostgreSQL perm_version={new_state.perm_version} 已提交，但 Redis 副本刷新/通知失败: {type(exc).__name__}: {exc}",
+            committed_result=new_state.to_dict(),
+        ) from exc
+    logger.info("已递增并广播权威权限策略版本号: perm_version={}", new_state.perm_version)
+    return new_state.perm_version

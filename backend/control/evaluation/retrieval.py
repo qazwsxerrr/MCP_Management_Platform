@@ -50,6 +50,7 @@ from backend.core.database import (
 from backend.core.logging import setup_logging
 from backend.core.server_registry import load_mcp_servers_config
 from backend.core.settings import MOCK_FIXTURES_DIR, PROJECT_ROOT, Settings, get_settings
+from backend.gateway.auth import DEFAULT_TENANT_ID
 from backend.gateway.policy import PolicyEngine
 from backend.gateway.retriever import RequestIdentity, ToolRetriever
 
@@ -66,6 +67,22 @@ def _eval_roles_for_case(case: Mapping[str, Any]) -> tuple[str, ...]:
         roles = tuple(str(r).strip() for r in (case.get("roles") or ()) if str(r).strip())
         return roles or ("common",)
     return ("admin",)
+
+
+def build_replay_identity(
+    case: Mapping[str, Any],
+    *,
+    trace_id: str,
+    user_id: str = "u_replay_eval",
+) -> RequestIdentity:
+    """构造与真实 Replay 评测严格一致的请求身份（tenant_id 遵循用例声明，roles 遵循 _eval_roles_for_case）。"""
+    tenant_id = str(case.get("tenant_id") or DEFAULT_TENANT_ID).strip() or DEFAULT_TENANT_ID
+    return RequestIdentity(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        user_roles=_eval_roles_for_case(case),
+        trace_id=trace_id,
+    )
 
 
 async def _emit_eval_event(
@@ -182,6 +199,7 @@ async def _run_cases(
                     case["query"],
                     user_id="u_llm_eval",
                     roles=list(_eval_roles_for_case(case)),
+                    tenant_id=str(case.get("tenant_id") or DEFAULT_TENANT_ID),
                     trace_id=trace_id,
                     gateway_url=gateway_url,
                     require_approval=False,
@@ -840,7 +858,7 @@ async def run_replay_evaluation(
     retriever = ToolRetriever(pool, redis_client, create_embeddings(settings), reranker, base_policy, policy_engine)
     sem = asyncio.Semaphore(max(1, concurrency))
     timings_bucket: dict[str, list[float]] = {k: [] for k in ("embed_ms", "dense_ms", "bm25_ms", "rerank_ms", "total_ms")}
-    resolved_ver = (index_version or "").strip() or await get_active_index_version(redis_client)
+    resolved_ver = (index_version or "").strip() or await get_active_index_version(pool, redis_client)
     total_cases = len(selected)
     completed = 0
 
@@ -879,12 +897,7 @@ async def run_replay_evaluation(
                     entity=sargs.get("entity") or "",
                     action=sargs.get("action") or "any",
                     category=sargs.get("category"),
-                    identity=RequestIdentity(
-                        tenant_id=case["tenant_id"],
-                        user_id="u_replay_eval",
-                        user_roles=_eval_roles_for_case(case),
-                        trace_id=trace_id,
-                    ),
+                    identity=build_replay_identity(case, trace_id=trace_id),
                     policy_override=override_policy,
                     use_cache=False,
                     index_version=index_version,
@@ -1010,11 +1023,16 @@ async def run_release_gate(
     settings = get_settings()
     setup_logging(settings.log_level)
 
-    redis_client = await create_redis_client(settings)
-    try:
-        resolved_ver = (index_version or "").strip() or await get_active_index_version(redis_client)
-    finally:
-        await redis_client.aclose()
+    if index_version and index_version.strip():
+        resolved_ver = index_version.strip()
+    else:
+        pool = await create_pg_pool(settings)
+        redis_client = await create_redis_client(settings)
+        try:
+            resolved_ver = await get_active_index_version(pool, redis_client)
+        finally:
+            await redis_client.aclose()
+            await pool.close()
 
     added_tools = await _fetch_added_tools_for_snapshot(resolved_ver)
     all_eval_cases = _load_eval_cases(EVAL_PATH) if EVAL_PATH.exists() else []

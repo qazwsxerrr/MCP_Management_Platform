@@ -1,129 +1,399 @@
-"""控制面发布与回滚：候选快照原子放行至正式注册表、权限对账与秒级无损回滚。"""
+"""控制面统一正式提交机制（发布与回滚共用单事务边界，供后续 04 Release 批次与门禁直接复用）。
+
+核心不变式（03 文档）：
+1. 单 PostgreSQL 事务内 `FOR UPDATE` 锁定 `gateway_runtime_state`，串行完成版本校验、并发冲突检测、
+   重复提交拦截、正式定义与正式成员更新、新工具首次授权/回滚移除清理、活动/上一版本切换及单调版本递增；
+2. 严禁覆写已发布工具的最新运行配置（`is_enabled`、`require_approval`、`cacheable`、`cache_ttl_sec`、
+   `cache_entity_*`、`cache_scope`、`tenant_ids`）与既有工具的 `policy` 权限记录；
+3. PostgreSQL 事务提交成功后，才更新 Redis 版本副本并发送变更广播；若 PG 已提交而 Redis 失败，
+   显式抛出 `PostCommitSyncError` 并附带已提交结果，恢复后仅需调用 `resync_runtime_state_to_redis` 补同步。
+"""
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, Literal
 
 import redis.asyncio as aioredis
+from loguru import logger
 from psycopg_pool import AsyncConnectionPool
 
 from backend.control.registry import managed_control_deps
 from backend.control.snapshot import REG_COLS, prune_old_snapshots
 from backend.core.database import (
-    bump_perm_version,
-    bump_registry_version,
-    get_prev_index_version,
-    set_active_index_version,
+    PostCommitSyncError,
+    RuntimeVersionState,
+    read_runtime_state_from_pg,
+    sync_runtime_state_to_redis,
 )
 
-_PROMOTE_REG_SQL = (
-    f"INSERT INTO tool_registry ({', '.join(REG_COLS)}, updated_at) "
-    f"SELECT {', '.join(REG_COLS)}, NOW() "
-    f"FROM tool_index_snapshot WHERE index_version = %s "
+# 仅属于「工具定义」的列：发布/回滚时允许从目标快照同步到 tool_registry 读副本；
+# 运行配置（is_enabled / require_approval / cacheable / cache_ttl_sec / cache_entity_* / cache_scope / tenant_ids）
+# 归控制面运行配置独立维护，历史快照严禁覆盖已有正式工具的运行配置！
+DEF_COLS = (
+    "server_name",
+    "category",
+    "description",
+    "description_override",
+    "raw_description",
+    "raw_schema_hash",
+    "input_schema",
+    "schema_hash",
+    "schema_version",
+    "examples",
+    "constraints",
+    "content_hash",
+    "embedding",
+)
+
+_COMMIT_REG_SQL = (
+    f"INSERT INTO tool_registry ({', '.join(REG_COLS)}, first_published_at, updated_at) "
+    f"SELECT {', '.join('TRUE' if c in {'is_published', 'is_enabled'} else c for c in REG_COLS)}, NOW(), NOW() "
+    f"FROM tool_index_snapshot "
+    f"WHERE index_version = %s AND change_type <> 'disabled' "
     f"ON CONFLICT (tool_name) DO UPDATE SET "
-    + ", ".join(f"{c} = EXCLUDED.{c}" for c in REG_COLS[1:])
-    + ", updated_at = NOW();"
+    + ", ".join(f"{c} = EXCLUDED.{c}" for c in DEF_COLS)
+    + ", is_published = TRUE, "
+    + "is_enabled = CASE WHEN tool_registry.first_published_at IS NULL THEN TRUE ELSE tool_registry.is_enabled END, "
+    + "first_published_at = COALESCE(tool_registry.first_published_at, NOW()), "
+    + "updated_at = NOW();"
 )
 
 
-async def _apply_snapshot_to_registry(
-    pool: AsyncConnectionPool, *, target_version: str
-) -> tuple[int, list[str], int, int]:
-    """在单事务内直接由 PG 将目标快照原子同步到 tool_registry，并对账该版本精确角色 policy。"""
-    async with pool.connection() as conn:
-        meta_rows = await (
-            await conn.execute(
-                "SELECT tool_name, is_enabled, change_type FROM tool_index_snapshot WHERE index_version = %s;",
-                (target_version,),
-            )
-        ).fetchall()
-        if not meta_rows:
-            raise ValueError(f"tool_index_snapshot 中不存在版本: {target_version}")
+class ReleaseConflictError(RuntimeError):
+    """正式提交发生并发冲突、基线过期或重复提交时抛出（对应 HTTP 409）。"""
 
-        enabled_names = [r["tool_name"] for r in meta_rows if bool(r["is_enabled"])]
-        newly_enabled = [r["tool_name"] for r in meta_rows if r["change_type"] == "added" and bool(r["is_enabled"])]
-        async with conn.transaction():
-            await conn.execute(_PROMOTE_REG_SQL, (target_version,))
-            del_cur = await conn.execute(
-                "DELETE FROM policy p "
-                "WHERE p.subject_type = 'role' AND p.effect = 'allow' "
-                "AND p.tool_name <> '*' AND p.tool_name NOT LIKE '%%:*' "
-                "AND NOT EXISTS ("
-                "SELECT 1 FROM tool_index_snapshot s "
-                "WHERE s.index_version = %s AND s.tool_name = p.tool_name AND p.subject_id = ANY(s.target_roles)"
-                ");",
-                (target_version,),
-            )
-            ins_cur = await conn.execute(
-                "INSERT INTO policy (subject_type, subject_id, tool_name, effect, updated_at) "
-                "SELECT 'role', role_id, s.tool_name, 'allow', NOW() "
-                "FROM tool_index_snapshot s, UNNEST(s.target_roles) AS role_id "
-                "WHERE s.index_version = %s AND s.is_enabled = TRUE AND role_id <> 'admin' "
-                "ON CONFLICT (subject_type, subject_id, tool_name) DO UPDATE "
-                "SET effect = 'allow', updated_at = NOW() WHERE policy.effect <> 'allow';",
-                (target_version,),
-            )
-            if enabled_names:
-                await conn.execute(
-                    "UPDATE tool_registry SET is_enabled = FALSE, updated_at = NOW() "
-                    "WHERE is_enabled = TRUE AND NOT (tool_name = ANY(%s::text[]));",
-                    (enabled_names,),
+
+class DuplicateCommitError(ReleaseConflictError):
+    """目标版本已是当前正式生效版本，拒绝重复提交。"""
+
+
+PreCommitCheckFn = Callable[[Any, RuntimeVersionState, str], Awaitable[None]]
+
+
+async def commit_published_version(
+    *,
+    action: Literal["promote", "rollback"],
+    target_version: str | None = None,
+    expected_active_version: str | None = None,
+    release_id: str | None = None,
+    notes: str = "",
+    keep_recent_versions: int | None = 5,
+    pre_commit_check: PreCommitCheckFn | None = None,
+    pool: AsyncConnectionPool | None = None,
+    redis_client: aioredis.Redis | None = None,
+) -> dict[str, Any]:
+    """发布与回滚共用的唯一正式提交入口（下一阶段 04 Release 资格复核直接复用此入口与 pre_commit_check 钩子）。"""
+    async with managed_control_deps(pool=pool, redis_client=redis_client) as (_, eff_pool, eff_redis, _):
+        async with eff_pool.connection() as conn:
+            async with conn.transaction():
+                # 1. 串行行锁读取当前权威运行版本状态
+                current_state = await read_runtime_state_from_pg(eff_pool, conn=conn, for_update=True)
+
+                # 2. 解析目标版本
+                if action == "rollback":
+                    resolved_target = (target_version or "").strip() or (current_state.prev_index_version or "")
+                    if not resolved_target:
+                        raise ValueError("未指定回滚目标版本，且 PostgreSQL 中无上一正式版本记录")
+                else:
+                    resolved_target = (target_version or "").strip()
+                    if not resolved_target:
+                        raise ValueError("target_version 不能为空")
+
+                # 3. 拦截重复提交与并发基线过期
+                if resolved_target == current_state.active_index_version:
+                    raise DuplicateCommitError(
+                        f"目标版本 {resolved_target} 已是当前正式生效版本，拒绝重复提交"
+                    )
+                if (
+                    expected_active_version is not None
+                    and expected_active_version.strip()
+                    and expected_active_version.strip() != current_state.active_index_version
+                ):
+                    raise ReleaseConflictError(
+                        f"并发发布冲突或正式基线已变更：期望当前正式版本为 {expected_active_version.strip()}，"
+                        f"实际当前正式版本为 {current_state.active_index_version}"
+                    )
+
+                # 4. 校验目标快照存在且满足动作资格
+                snap_rows = await (
+                    await conn.execute(
+                        """
+                        SELECT tool_name, is_enabled, change_type, base_index_version
+                        FROM tool_index_snapshot
+                        WHERE index_version = %s;
+                        """,
+                        (resolved_target,),
+                    )
+                ).fetchall()
+                if not snap_rows:
+                    raise ValueError(f"tool_index_snapshot 中不存在版本: {resolved_target}")
+
+                if action == "rollback":
+                    pub_row = await (
+                        await conn.execute(
+                            "SELECT index_version FROM published_index_version WHERE index_version = %s;",
+                            (resolved_target,),
+                        )
+                    ).fetchone()
+                    if pub_row is None:
+                        raise ValueError(
+                            f"目标版本 {resolved_target} 从未正式发布，禁止作为回滚目标"
+                        )
+                else:
+                    missing_base_tools = [
+                        str(r["tool_name"])
+                        for r in snap_rows
+                        if not r.get("base_index_version") or not str(r["base_index_version"]).strip()
+                    ]
+                    if missing_base_tools:
+                        raise ReleaseConflictError(
+                            f"候选版本 {resolved_target} 有 {len(missing_base_tools)} 条记录缺少明确的正式基线 "
+                            f"(base_index_version)，拒绝发布，请基于当前正式版本 {current_state.active_index_version} 重新构建"
+                        )
+                    recorded_bases = sorted({str(r["base_index_version"]).strip() for r in snap_rows})
+                    if len(recorded_bases) != 1:
+                        raise ReleaseConflictError(
+                            f"候选版本 {resolved_target} 记录了多个不一致的基线版本 {recorded_bases}，拒绝发布"
+                        )
+                    if recorded_bases[0] != current_state.active_index_version:
+                        raise ReleaseConflictError(
+                            f"候选版本 {resolved_target} 基于旧正式版本 {recorded_bases[0]} 构建，"
+                            f"当前正式版本已推进为 {current_state.active_index_version}，拒绝旧候选覆盖新状态"
+                        )
+
+                # 5. 预留扩展点：04 阶段在同事务内校验 Release 批次、评测资格并更新批次状态
+                if pre_commit_check is not None:
+                    await pre_commit_check(conn, current_state, resolved_target)
+
+                # 6. 计算正式成员集合差异
+                target_member_names = sorted(
+                    str(r["tool_name"]) for r in snap_rows if r["change_type"] != "disabled"
                 )
-            else:
-                await conn.execute("UPDATE tool_registry SET is_enabled = FALSE, updated_at = NOW() WHERE is_enabled = TRUE;")
-        return len(meta_rows), newly_enabled, int(ins_cur.rowcount or 0), int(del_cur.rowcount or 0)
+                prev_pub_rows = await (
+                    await conn.execute(
+                        "SELECT tool_name FROM tool_registry WHERE is_published = TRUE FOR UPDATE;"
+                    )
+                ).fetchall()
+                prev_published_set = {str(r["tool_name"]) for r in prev_pub_rows}
+                target_member_set = set(target_member_names)
+                newly_published_tools = sorted(target_member_set - prev_published_set)
+                removed_tools = sorted(prev_published_set - target_member_set)
+
+                # 7. 原子更新正式定义与正式成员标记（保留已有工具的 is_enabled / require_approval / cacheable 等运行配置）
+                if target_member_names:
+                    await conn.execute(_COMMIT_REG_SQL, (resolved_target,))
+                if removed_tools:
+                    # 工具退出正式集合时仅置 is_published = FALSE，保留管理员维护的 is_enabled 等运行配置
+                    await conn.execute(
+                        """
+                        UPDATE tool_registry
+                        SET is_published = FALSE, updated_at = NOW()
+                        WHERE is_published = TRUE AND tool_name = ANY(%s::text[]);
+                        """,
+                        (removed_tools,),
+                    )
+
+                # 8. 最小作用域权限更新：发布仅追加本批新增工具的初始授权（绝不覆盖显式 deny 或旧工具权限）；
+                #    回滚仅清理本次退出正式集合的新增工具角色授权（绝不恢复无关旧授权）。
+                pol_upserted = 0
+                pol_deleted = 0
+                if action == "promote" and newly_published_tools:
+                    ins_cur = await conn.execute(
+                        """
+                        INSERT INTO policy (subject_type, subject_id, tool_name, effect, updated_at)
+                        SELECT 'role', role_id, s.tool_name, 'allow', NOW()
+                        FROM tool_index_snapshot s, UNNEST(s.target_roles) AS role_id
+                        WHERE s.index_version = %s
+                          AND s.change_type <> 'disabled'
+                          AND s.tool_name = ANY(%s::text[])
+                          AND role_id <> 'admin'
+                        ON CONFLICT (subject_type, subject_id, tool_name) DO NOTHING;
+                        """,
+                        (resolved_target, newly_published_tools),
+                    )
+                    pol_upserted = int(ins_cur.rowcount or 0)
+                elif action == "rollback" and removed_tools:
+                    del_cur = await conn.execute(
+                        """
+                        DELETE FROM policy
+                        WHERE subject_type = 'role'
+                          AND effect = 'allow'
+                          AND tool_name = ANY(%s::text[]);
+                        """,
+                        (removed_tools,),
+                    )
+                    pol_deleted = int(del_cur.rowcount or 0)
+
+                # 9. 原子切换正式版本指针、单调递增运行版本号，并记录已发布历史
+                perm_delta = 1 if (pol_upserted + pol_deleted) > 0 else 0
+                next_state_row = await (
+                    await conn.execute(
+                        """
+                        UPDATE gateway_runtime_state
+                        SET active_index_version = %s,
+                            prev_index_version = %s,
+                            registry_version = registry_version + 1,
+                            perm_version = perm_version + %s,
+                            updated_at = NOW()
+                        WHERE id = 1
+                        RETURNING active_index_version, prev_index_version, registry_version, perm_version;
+                        """,
+                        (resolved_target, current_state.active_index_version, perm_delta),
+                    )
+                ).fetchone()
+                assert next_state_row is not None
+                new_state = RuntimeVersionState(
+                    active_index_version=str(next_state_row["active_index_version"]).strip(),
+                    prev_index_version=(
+                        str(next_state_row["prev_index_version"]).strip()
+                        if next_state_row.get("prev_index_version")
+                        else None
+                    ),
+                    registry_version=int(next_state_row["registry_version"]),
+                    perm_version=int(next_state_row["perm_version"]),
+                )
+
+                if action == "promote":
+                    await conn.execute(
+                        """
+                        INSERT INTO published_index_version (
+                            index_version, previous_version, commit_action, release_id,
+                            promoted_at, last_activated_at, tool_count, notes
+                        )
+                        VALUES (%s, %s, 'promote', %s, NOW(), NOW(), %s, %s)
+                        ON CONFLICT (index_version) DO UPDATE SET
+                            previous_version = EXCLUDED.previous_version,
+                            release_id = COALESCE(EXCLUDED.release_id, published_index_version.release_id),
+                            last_activated_at = NOW(),
+                            tool_count = EXCLUDED.tool_count,
+                            notes = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE published_index_version.notes END;
+                        """,
+                        (
+                            resolved_target,
+                            current_state.active_index_version,
+                            release_id,
+                            len(target_member_names),
+                            notes.strip(),
+                        ),
+                    )
+                else:
+                    await conn.execute(
+                        """
+                        UPDATE published_index_version
+                        SET last_activated_at = NOW(),
+                            tool_count = %s
+                        WHERE index_version = %s;
+                        """,
+                        (len(target_member_names), resolved_target),
+                    )
+
+        # 10. PostgreSQL 事务已成功提交 -> 刷新 Redis 副本并广播变更通知
+        committed_result: dict[str, Any] = {
+            "commit_action": action,
+            "release_id": release_id,
+            "previous_version": current_state.active_index_version,
+            "rolled_back_from": current_state.active_index_version if action == "rollback" else None,
+            "active_index_version": new_state.active_index_version,
+            "promoted_tools": len(target_member_names),
+            "restored_tools": len(target_member_names),
+            "newly_enabled_tools": newly_published_tools,
+            "removed_tools": removed_tools,
+            "policies_upserted": pol_upserted,
+            "policies_deleted": pol_deleted,
+            "registry_version": new_state.registry_version,
+            "perm_version": new_state.perm_version if perm_delta > 0 else None,
+            "current_perm_version": new_state.perm_version,
+            "pruned_old_versions": 0,
+        }
+        try:
+            await sync_runtime_state_to_redis(
+                eff_redis,
+                new_state,
+                pool=eff_pool,
+                notify_policy=perm_delta > 0,
+                notify_runtime=True,
+                event_type=action,
+            )
+        except Exception as exc:
+            logger.error(
+                "PostgreSQL 正式提交已生效 (action={}, {} -> {}, reg={}, perm={})，但 Redis 副本同步/通知失败: {}",
+                action,
+                current_state.active_index_version,
+                new_state.active_index_version,
+                new_state.registry_version,
+                new_state.perm_version,
+                exc,
+            )
+            raise PostCommitSyncError(
+                f"PostgreSQL 正式提交已成功生效 (action={action}, active={new_state.active_index_version}, "
+                f"registry_version={new_state.registry_version}, perm_version={new_state.perm_version})，"
+                f"但 Redis 副本刷新或通知失败，请恢复 Redis 后仅执行补同步（切勿重复提交）: {type(exc).__name__}: {exc}",
+                committed_result=committed_result,
+            ) from exc
+
+        if action == "promote" and keep_recent_versions is not None:
+            pruned = await prune_old_snapshots(
+                eff_pool,
+                protected=[new_state.active_index_version, new_state.prev_index_version or ""],
+                keep_recent=keep_recent_versions,
+            )
+            committed_result["pruned_old_versions"] = pruned
+
+        logger.info(
+            "正式版本提交完成: action={} {} -> {} | members={} | added={} | removed={} | reg={} | perm={}",
+            action,
+            current_state.active_index_version,
+            new_state.active_index_version,
+            len(target_member_names),
+            len(newly_published_tools),
+            len(removed_tools),
+            new_state.registry_version,
+            new_state.perm_version,
+        )
+        return committed_result
 
 
 async def promote_index_version(
     target_version: str,
     *,
+    expected_active_version: str | None = None,
+    release_id: str | None = None,
+    notes: str = "",
     keep_recent_versions: int = 5,
+    pre_commit_check: PreCommitCheckFn | None = None,
     pool: AsyncConnectionPool | None = None,
     redis_client: aioredis.Redis | None = None,
 ) -> dict[str, Any]:
-    """⑤ 原子放行影子版本到数据面：同步 tool_registry + 对账 policy + 切版本指针 + 递增版本号。"""
-    async with managed_control_deps(pool=pool, redis_client=redis_client) as (_, eff_pool, eff_redis, _):
-        total, newly_enabled, pol_upserted, pol_deleted = await _apply_snapshot_to_registry(
-            eff_pool, target_version=target_version
-        )
-        prev_ver, new_ver = await set_active_index_version(eff_redis, target_version, record_previous=True)
-        reg_ver = await bump_registry_version(eff_redis)
-        perm_ver = await bump_perm_version(eff_redis) if (pol_upserted + pol_deleted) > 0 else None
-        pruned = await prune_old_snapshots(eff_pool, protected=[new_ver, prev_ver or ""], keep_recent=keep_recent_versions)
-        return {
-            "previous_version": prev_ver,
-            "active_index_version": new_ver,
-            "promoted_tools": total,
-            "newly_enabled_tools": newly_enabled,
-            "policies_upserted": pol_upserted,
-            "policies_deleted": pol_deleted,
-            "registry_version": reg_ver,
-            "perm_version": perm_ver,
-            "pruned_old_versions": pruned,
-        }
+    """⑤ 正式发布入口：委托统一正式提交机制完成原子切流。"""
+    return await commit_published_version(
+        action="promote",
+        target_version=target_version,
+        expected_active_version=expected_active_version,
+        release_id=release_id,
+        notes=notes,
+        keep_recent_versions=keep_recent_versions,
+        pre_commit_check=pre_commit_check,
+        pool=pool,
+        redis_client=redis_client,
+    )
 
 
 async def rollback_index_version(
     target_version: str | None = None,
     *,
+    expected_active_version: str | None = None,
+    notes: str = "",
     pool: AsyncConnectionPool | None = None,
     redis_client: aioredis.Redis | None = None,
 ) -> dict[str, Any]:
-    """秒级无损回滚到指定（或上一）历史版本：零重算 Embedding，完整还原向量/描述/Schema/policy。"""
-    async with managed_control_deps(pool=pool, redis_client=redis_client) as (_, eff_pool, eff_redis, _):
-        resolved = (target_version or "").strip() or (await get_prev_index_version(eff_redis) or "")
-        if not resolved:
-            raise ValueError("未指定回滚目标版本，且 Redis 中无 mcp:prev_index_version 记录")
-        total, _, pol_upserted, pol_deleted = await _apply_snapshot_to_registry(eff_pool, target_version=resolved)
-        prev_ver, new_ver = await set_active_index_version(eff_redis, resolved, record_previous=True)
-        reg_ver = await bump_registry_version(eff_redis)
-        perm_ver = await bump_perm_version(eff_redis) if (pol_upserted + pol_deleted) > 0 else None
-        return {
-            "rolled_back_from": prev_ver,
-            "active_index_version": new_ver,
-            "restored_tools": total,
-            "policies_upserted": pol_upserted,
-            "policies_deleted": pol_deleted,
-            "registry_version": reg_ver,
-            "perm_version": perm_ver,
-        }
+    """秒级无损回滚入口：委托统一正式提交机制，校验目标曾正式发布且不覆盖最新运行配置。"""
+    return await commit_published_version(
+        action="rollback",
+        target_version=target_version,
+        expected_active_version=expected_active_version,
+        notes=notes,
+        keep_recent_versions=None,
+        pool=pool,
+        redis_client=redis_client,
+    )

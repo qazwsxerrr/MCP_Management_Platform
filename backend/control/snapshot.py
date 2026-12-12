@@ -17,7 +17,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from backend.control.onboarding import build_embedding_text, compute_tool_content_hash
 from backend.control.registry import managed_control_deps
-from backend.core.database import get_active_index_version
+from backend.core.database import read_runtime_state_from_pg
 from backend.core.schema import DEFAULT_SEED_INDEX_VERSION
 from backend.core.server_registry import get_gateway_policy_config
 
@@ -27,7 +27,8 @@ SNAP_COLS = (
     "raw_description", "raw_schema_hash", "input_schema", "schema_hash", "schema_version",
     "examples", "constraints", "cacheable", "cache_ttl_sec",
     "cache_entity_type", "cache_entity_arg", "cache_scope",
-    "is_enabled", "target_roles", "change_type", "embedding_model", "content_hash", "embedding",
+    "is_enabled", "target_roles", "change_type", "base_index_version",
+    "embedding_model", "content_hash", "embedding",
 )
 SNAP_INSERT_SQL = (
     f"INSERT INTO tool_index_snapshot ({', '.join(SNAP_COLS)}, created_at) "
@@ -40,15 +41,22 @@ REG_COLS = (
     "tool_name", "server_name", "category", "require_approval",
     "description", "description_override", "raw_description", "raw_schema_hash",
     "input_schema", "schema_hash", "schema_version", "examples", "constraints",
-    "is_enabled", "cacheable", "cache_ttl_sec",
+    "is_published", "is_enabled", "cacheable", "cache_ttl_sec",
     "cache_entity_type", "cache_entity_arg", "cache_scope", "content_hash", "embedding",
 )
+# 仅允许写入尚未正式发布过的隔离占位行（is_published=FALSE, is_enabled=FALSE, first_published_at IS NULL），
+# 严禁覆盖已发布工具或曾经发布后退出正式集合的工具的运行配置
 ISOLATED_REG_UPSERT_SQL = (
     f"INSERT INTO tool_registry ({', '.join(REG_COLS)}, updated_at) "
-    f"VALUES ({', '.join('FALSE' if c == 'is_enabled' else f'%({c})s' for c in REG_COLS)}, NOW()) "
+    f"VALUES ({', '.join('FALSE' if c in {'is_published', 'is_enabled'} else f'%({c})s' for c in REG_COLS)}, NOW()) "
     f"ON CONFLICT (tool_name) DO UPDATE SET "
-    + ", ".join(f"{c} = EXCLUDED.{c}" for c in REG_COLS[1:] if c != "description_override")
-    + ", updated_at = NOW();"
+    + ", ".join(
+        f"{c} = EXCLUDED.{c}"
+        for c in REG_COLS[1:]
+        if c not in {"description_override", "is_published", "is_enabled"}
+    )
+    + ", is_published = FALSE, is_enabled = FALSE, updated_at = NOW() "
+    + "WHERE tool_registry.is_published = FALSE AND tool_registry.first_published_at IS NULL;"
 )
 
 
@@ -67,6 +75,8 @@ def build_snapshot_params(
     **overrides: Any,
 ) -> dict[str, Any]:
     merged = {**row, **overrides}
+    raw_base = merged.get("base_index_version")
+    clean_base = str(raw_base).strip() if raw_base and str(raw_base).strip() else None
     return {
         "index_version": index_version,
         "tool_name": merged["tool_name"],
@@ -91,6 +101,7 @@ def build_snapshot_params(
         "is_enabled": bool(merged.get("is_enabled", True)),
         "target_roles": clean_roles(merged.get("target_roles")),
         "change_type": merged.get("change_type", "unchanged"),
+        "base_index_version": clean_base,
         "embedding_model": embedding_model,
         "content_hash": merged["content_hash"],
         "embedding": merged["embedding"],
@@ -104,16 +115,33 @@ async def clone_snapshot(
     dst_version: str,
     exclude_tools: Sequence[str],
     reset_change_type: bool = True,
+    base_index_version: str | None = None,
 ) -> None:
-    select_cols = ", ".join(
-        "%s" if c == "index_version" else ("'unchanged'" if (reset_change_type and c == "change_type") else c)
-        for c in SNAP_COLS
-    )
+    params: list[Any] = []
+    select_exprs: list[str] = []
+    for c in SNAP_COLS:
+        if c == "index_version":
+            select_exprs.append("%s")
+            params.append(dst_version)
+        elif c == "change_type" and reset_change_type:
+            select_exprs.append("'unchanged'")
+        elif c == "base_index_version":
+            if base_index_version is not None:
+                select_exprs.append("%s")
+                params.append(base_index_version.strip() or None)
+            else:
+                select_exprs.append(c)
+        else:
+            select_exprs.append(c)
+    params.extend([src_version, list(exclude_tools)])
+    # 从正式基线开启新一轮候选（reset_change_type=True）时，严禁将上一正式版本中已下架的 disabled 行重置为 unchanged；
+    # 直接仅克隆正式在架成员，保留旧正式快照自身不可变的历史 disabled 记录用于审计。
+    where_extra = "AND change_type <> 'disabled' " if reset_change_type else ""
     await conn.execute(
         f"INSERT INTO tool_index_snapshot ({', '.join(SNAP_COLS)}, created_at) "
-        f"SELECT {select_cols}, NOW() FROM tool_index_snapshot "
-        f"WHERE index_version = %s AND NOT (tool_name = ANY(%s::text[]));",
-        (dst_version, src_version, list(exclude_tools)),
+        f"SELECT {', '.join(select_exprs)}, NOW() FROM tool_index_snapshot "
+        f"WHERE index_version = %s {where_extra}AND NOT (tool_name = ANY(%s::text[]));",
+        tuple(params),
     )
 
 
@@ -144,15 +172,23 @@ async def persist_candidate_snapshot(
     active_rows: Mapping[str, Mapping[str, Any]],
     embedding_model: str,
 ) -> None:
-    """原子克隆正式基线并写入变更工具至候选快照；仅对全新工具落 is_enabled=FALSE 隔离记录。"""
+    """原子克隆正式基线并写入变更工具至候选快照；仅对全新工具落 is_published=FALSE, is_enabled=FALSE 隔离记录。"""
     exclude = {r["tool_name"] for r in changed_records} | set(missing_disabled)
     async with pool.connection() as conn:
         async with conn.transaction():
-            await clone_snapshot(conn, src_version=active_version, dst_version=candidate_version, exclude_tools=list(exclude))
+            await clone_snapshot(
+                conn,
+                src_version=active_version,
+                dst_version=candidate_version,
+                exclude_tools=list(exclude),
+                base_index_version=active_version,
+            )
             for rec in changed_records:
-                params = build_snapshot_params(candidate_version, rec, embedding_model)
+                params = build_snapshot_params(
+                    candidate_version, rec, embedding_model, base_index_version=active_version
+                )
                 await conn.execute(SNAP_INSERT_SQL, params)
-                # 仅对尚未上线的全新工具落 is_enabled=FALSE 隔离记录；绝不改已有在线工具的 tool_registry 行
+                # 仅对尚未上线的全新工具落 is_published=FALSE, is_enabled=FALSE 隔离记录；绝不改已有在线工具
                 if rec["prev_live"] is None:
                     await conn.execute(ISOLATED_REG_UPSERT_SQL, params)
             for name in missing_disabled:
@@ -164,6 +200,7 @@ async def persist_candidate_snapshot(
                         embedding_model,
                         is_enabled=False,
                         change_type="disabled",
+                        base_index_version=active_version,
                     ),
                 )
 
@@ -177,13 +214,14 @@ async def stage_description_override(
     redis_client: aioredis.Redis | None = None,
     embeddings: OpenAIEmbeddings | None = None,
 ) -> dict[str, Any]:
-    """设置/清除平台 description_override，仅重算该单工具向量并生成新影子快照（不污染线上）。"""
+    """设置/清除平台 description_override，仅重算该单工具向量并生成新影子快照（继承正式基线，不污染线上）。"""
     policy = get_gateway_policy_config()
     async with managed_control_deps(pool=pool, redis_client=redis_client, embeddings=embeddings, need_embeddings=True) as (
         settings, eff_pool, eff_redis, eff_emb
     ):
         assert eff_emb is not None
-        source_ver = (base_version or "").strip() or await get_active_index_version(eff_redis)
+        active_ver = (await read_runtime_state_from_pg(eff_pool)).active_index_version
+        source_ver = (base_version or "").strip() or active_ver
         async with eff_pool.connection() as conn:
             target = await (
                 await conn.execute(
@@ -191,8 +229,48 @@ async def stage_description_override(
                     (source_ver, tool_name),
                 )
             ).fetchone()
-        if target is None:
-            raise ValueError(f"在快照版本 {source_ver} 中未找到工具: {tool_name}")
+            if target is None:
+                raise ValueError(f"在快照版本 {source_ver} 中未找到工具: {tool_name}")
+            if target["change_type"] == "disabled":
+                raise ValueError(
+                    f"工具 {tool_name} 在快照版本 {source_ver} 中已下架 (change_type=disabled)，禁止通过描述重写恢复"
+                )
+
+            # 在候选快照上迭代调优描述时，必须校验源快照全量基线完整且等于当前正式版本，绝不伪造或补填基线
+            if source_ver == active_ver:
+                resolved_formal_base = active_ver
+                reset_clone_change_type = True
+            else:
+                base_meta = await (
+                    await conn.execute(
+                        """
+                        SELECT COUNT(*) FILTER (WHERE base_index_version IS NULL OR BTRIM(base_index_version) = '')::int AS missing_cnt,
+                               ARRAY_AGG(DISTINCT BTRIM(base_index_version))
+                                   FILTER (WHERE base_index_version IS NOT NULL AND BTRIM(base_index_version) <> '') AS bases
+                        FROM tool_index_snapshot
+                        WHERE index_version = %s;
+                        """,
+                        (source_ver,),
+                    )
+                ).fetchone()
+                missing_cnt = int((base_meta or {}).get("missing_cnt") or 0)
+                bases = list((base_meta or {}).get("bases") or [])
+                if missing_cnt > 0 or not bases:
+                    raise ValueError(
+                        f"快照版本 {source_ver} 缺少明确的正式基线，禁止基于无基线快照继续重写，"
+                        f"请基于当前正式版本 {active_ver} 重新构建"
+                    )
+                if len(bases) != 1:
+                    raise ValueError(
+                        f"快照版本 {source_ver} 存在多个不一致基线 {bases}，禁止继续重写"
+                    )
+                if bases[0] != active_ver:
+                    raise ValueError(
+                        f"快照版本 {source_ver} 基于旧正式版本 {bases[0]} 构建（当前正式版本为 {active_ver}），"
+                        f"禁止继续重写，请基于当前正式版本重新构建"
+                    )
+                resolved_formal_base = bases[0]
+                reset_clone_change_type = False
 
         cleaned_ovr = description_override.strip() if description_override and description_override.strip() else None
         eff_desc = cleaned_ovr or target["description"]
@@ -200,12 +278,17 @@ async def stage_description_override(
         chash = compute_tool_content_hash(emb_text, settings.embedding_model)
         new_vec = Vector(await eff_emb.aembed_query(emb_text))
         cand_ver = generate_candidate_version("cand_ovr")
-        next_type = "added" if target["change_type"] == "added" else "override_updated"
+        next_type = "added" if (not reset_clone_change_type and target["change_type"] == "added") else "override_updated"
 
         async with eff_pool.connection() as conn:
             async with conn.transaction():
                 await clone_snapshot(
-                    conn, src_version=source_ver, dst_version=cand_ver, exclude_tools=[tool_name], reset_change_type=False
+                    conn,
+                    src_version=source_ver,
+                    dst_version=cand_ver,
+                    exclude_tools=[tool_name],
+                    reset_change_type=reset_clone_change_type,
+                    base_index_version=resolved_formal_base,
                 )
                 await conn.execute(
                     SNAP_INSERT_SQL,
@@ -216,6 +299,7 @@ async def stage_description_override(
                         description_override=cleaned_ovr,
                         effective_description=eff_desc,
                         change_type=next_type,
+                        base_index_version=resolved_formal_base,
                         content_hash=chash,
                         embedding=new_vec,
                     ),
@@ -223,6 +307,7 @@ async def stage_description_override(
 
         return {
             "base_version": source_ver,
+            "formal_base_version": resolved_formal_base,
             "candidate_version": cand_ver,
             "tool_name": tool_name,
             "description_override": cleaned_ovr,
@@ -231,17 +316,54 @@ async def stage_description_override(
 
 
 async def prune_old_snapshots(pool: AsyncConnectionPool, *, protected: Sequence[str], keep_recent: int = 5) -> int:
-    """保留受保护版本与最近 N 份快照，清理过期影子快照记录。"""
-    keep = {v for v in protected if v} | {DEFAULT_SEED_INDEX_VERSION}
+    """在同一事务中与正式发布共用 gateway_runtime_state 行锁，原子核对受保护版本并清理过期未发布候选快照。"""
+    base_keep = {v for v in protected if v} | {DEFAULT_SEED_INDEX_VERSION}
     async with pool.connection() as conn:
-        rows = await (
-            await conn.execute(
-                "SELECT index_version FROM tool_index_snapshot GROUP BY index_version ORDER BY MAX(created_at) DESC;"
-            )
-        ).fetchall()
-        keep.update(str(r["index_version"]) for r in rows[: max(1, keep_recent)])
-        stale = [str(r["index_version"]) for r in rows if str(r["index_version"]) not in keep]
-        if stale:
-            async with conn.transaction():
-                await conn.execute("DELETE FROM tool_index_snapshot WHERE index_version = ANY(%s::text[]);", (stale,))
-        return len(stale)
+        async with conn.transaction():
+            keep = set(base_keep)
+            # 与 commit_published_version 共用同一行锁，彻底阻止清理与正式发布并发交错误删
+            state_row = await (
+                await conn.execute(
+                    "SELECT active_index_version, prev_index_version FROM gateway_runtime_state WHERE id = 1 FOR UPDATE;"
+                )
+            ).fetchone()
+            if state_row:
+                if state_row.get("active_index_version"):
+                    keep.add(str(state_row["active_index_version"]))
+                if state_row.get("prev_index_version"):
+                    keep.add(str(state_row["prev_index_version"]))
+
+            pub_rows = await (await conn.execute("SELECT index_version FROM published_index_version;")).fetchall()
+            keep.update(str(r["index_version"]) for r in pub_rows)
+
+            rows = await (
+                await conn.execute(
+                    "SELECT index_version FROM tool_index_snapshot GROUP BY index_version ORDER BY MAX(created_at) DESC;"
+                )
+            ).fetchall()
+            keep.update(str(r["index_version"]) for r in rows[: max(1, keep_recent)])
+            stale = [str(r["index_version"]) for r in rows if str(r["index_version"]) not in keep]
+            if not stale:
+                return 0
+
+            # 删除语句自身再次排除正式版本、上一版本、默认种子版与全部已发布历史版本作为数据库层兜底
+            deleted_rows = await (
+                await conn.execute(
+                    """
+                    DELETE FROM tool_index_snapshot s
+                    WHERE s.index_version = ANY(%s::text[])
+                      AND s.index_version <> %s
+                      AND NOT EXISTS (
+                          SELECT 1 FROM published_index_version p WHERE p.index_version = s.index_version
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM gateway_runtime_state g
+                          WHERE g.id = 1
+                            AND (g.active_index_version = s.index_version OR g.prev_index_version = s.index_version)
+                      )
+                    RETURNING s.index_version;
+                    """,
+                    (stale, DEFAULT_SEED_INDEX_VERSION),
+                )
+            ).fetchall()
+            return len({str(r["index_version"]) for r in deleted_rows})

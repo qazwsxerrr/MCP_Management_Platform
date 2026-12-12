@@ -178,9 +178,17 @@ async def test_mcp_sync_offline_rewrite_gates_and_idempotent_resync() -> None:
     uv_config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
     uv_server = uvicorn.Server(uv_config)
     serve_task = asyncio.create_task(uv_server.serve())
+    deadline = asyncio.get_running_loop().time() + 15.0
     while not uv_server.started:
+        if serve_task.done():
+            exc = serve_task.exception() if not serve_task.cancelled() else RuntimeError("serve task cancelled")
+            raise RuntimeError(f"临时 MCP 服务启动失败 (port={port}): {exc!r}") from exc
+        if asyncio.get_running_loop().time() >= deadline:
+            uv_server.should_exit = True
+            raise TimeoutError(f"等待临时 MCP 服务就绪超时 (port={port})")
         await asyncio.sleep(0.05)
 
+    created_versions: list[str] = []
     try:
         # 注册临时下游服务（无 source_type 区分，统一接入治理）
         async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
@@ -196,6 +204,8 @@ async def test_mcp_sync_offline_rewrite_gates_and_idempotent_resync() -> None:
 
         # 第一次同步：劣质工具触发重写+分类，合格工具保留原描述仅由 LLM 核定 category，并顺带生成冷启动候选测试题
         first = await sync_mcp_server(server_name)
+        if first.get("candidate_version"):
+            created_versions.append(first["candidate_version"])
         assert "source_type" not in first
         assert first["remote_total"] == 2
         assert first["rewritten_offline"] == 1
@@ -250,5 +260,10 @@ async def test_mcp_sync_offline_rewrite_gates_and_idempotent_resync() -> None:
         uv_server.should_exit = True
         await serve_task
         async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
+            if created_versions:
+                await conn.execute(
+                    "DELETE FROM tool_index_snapshot WHERE index_version = ANY(%s::text[]);",
+                    (created_versions,),
+                )
             await conn.execute("DELETE FROM mcp_server WHERE server_name = %s", (server_name,))
             await conn.commit()

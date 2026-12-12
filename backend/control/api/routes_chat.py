@@ -8,7 +8,7 @@ from fastapi import APIRouter, Request
 from psycopg_pool import AsyncConnectionPool
 
 from backend.control.api.schemas import IdentityPreviewRequest
-from backend.core.database import get_active_index_version, get_perm_version, get_registry_version
+from backend.core.database import get_runtime_state
 from backend.gateway.auth import DEFAULT_TENANT_ID, TEST_USER_PROFILES
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
@@ -74,11 +74,12 @@ async def preview_identity(req: IdentityPreviewRequest, request: Request) -> dic
     clean_roles = [r.strip() for r in req.roles if r.strip()] or ["common"]
     user_id = req.user_id.strip() or "u_common"
 
-    active_ver = await get_active_index_version(ctx.redis)
-    reg_ver = await get_registry_version(ctx.redis)
-    perm_ver = await get_perm_version(ctx.redis)
+    state = await get_runtime_state(ctx.pool, ctx.redis)
+    active_ver = state.active_index_version
+    reg_ver = str(state.registry_version)
+    perm_ver = str(state.perm_version)
     effective = await ctx.policy_engine.resolve_permissions(
-        user_id=user_id, roles=clean_roles, tenant_id=DEFAULT_TENANT_ID
+        user_id=user_id, roles=clean_roles, tenant_id=DEFAULT_TENANT_ID, runtime_state=state
     )
 
     categories: list[dict[str, Any]] = []
@@ -90,9 +91,10 @@ async def preview_identity(req: IdentityPreviewRequest, request: Request) -> dic
                     SELECT s_idx.category, COUNT(*)::int AS tool_count
                     FROM tool_index_snapshot s_idx
                     JOIN tool_registry t ON t.tool_name = s_idx.tool_name
-                    JOIN mcp_server ms ON ms.server_name = s_idx.server_name
+                    JOIN mcp_server ms ON ms.server_name = t.server_name
                     WHERE s_idx.index_version = %s
-                      AND s_idx.is_enabled = TRUE
+                      AND s_idx.change_type <> 'disabled'
+                      AND t.is_published = TRUE
                       AND t.is_enabled = TRUE
                       AND ms.is_enabled = TRUE
                       AND s_idx.tool_name = ANY(%s::text[])

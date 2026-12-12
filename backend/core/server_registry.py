@@ -82,11 +82,11 @@ def get_gateway_policy_config() -> GatewayPolicyConfig:
 
 
 async def list_registered_servers(pool: AsyncConnectionPool) -> list[dict]:
-    """读取全部已注册下游 MCP 服务及工具数量统计（只读）。"""
+    """读取全部已注册下游 MCP 服务及正式已发布工具数量统计（只读）。"""
     sql = """
         SELECT s.server_name, s.display_name, s.transport, s.url, s.is_enabled, s.timeout_sec, s.description,
-               COUNT(t.tool_name) AS total_tools,
-               COUNT(t.tool_name) FILTER (WHERE t.is_enabled) AS enabled_tools
+               COUNT(t.tool_name) FILTER (WHERE t.is_published)::int AS total_tools,
+               COUNT(t.tool_name) FILTER (WHERE t.is_published AND t.is_enabled)::int AS enabled_tools
         FROM mcp_server s
         LEFT JOIN tool_registry t ON t.server_name = s.server_name
         GROUP BY s.server_name

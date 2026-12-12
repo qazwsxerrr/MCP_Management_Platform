@@ -11,7 +11,12 @@ from fastmcp.client.auth import BearerAuth
 from fastmcp.client.transports import StreamableHttpTransport
 from psycopg.rows import dict_row
 
-from backend.core.database import bump_perm_version, bump_registry_version, create_redis_client
+from backend.core.database import (
+    bump_perm_version,
+    bump_registry_version,
+    create_pg_pool,
+    create_redis_client,
+)
 from backend.core.settings import get_settings
 from backend.gateway.auth import issue_access_token
 from backend.gateway.cache import MetadataLocalCache, ResultCacheManager, build_downstream_cache_config
@@ -164,10 +169,11 @@ def test_result_cache_five_dim_key_and_whitelist_gate() -> None:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_metadata_cache_hit_and_registry_version_refresh(gateway_server: str) -> None:
+    pool = await create_pg_pool()
     redis_client = await create_redis_client()
     try:
         # 先递增版本号确保冷缓存
-        await bump_registry_version(redis_client)
+        await bump_registry_version(pool, redis_client)
 
         t1 = f"tr_meta1_{uuid.uuid4().hex[:8]}"
         t2 = f"tr_meta2_{uuid.uuid4().hex[:8]}"
@@ -182,13 +188,14 @@ async def test_metadata_cache_hit_and_registry_version_refresh(gateway_server: s
             assert r2["ok"] is True
 
         # 递增版本号，本地元数据缓存自动失效并穿透重查 PG
-        await bump_registry_version(redis_client)
+        await bump_registry_version(pool, redis_client)
 
         async with _make_client(gateway_server, user_id="u_common", roles=["common"], trace_id=t3) as client:
             r3 = (await client.call_tool("describe_tool", {"tool_name": "files_read_text"}, raise_on_error=True)).data
             assert r3["ok"] is True
     finally:
         await redis_client.aclose()
+        await pool.close()
 
     s1 = await _fetch_call_log_summary(t1, "describe")
     s2 = await _fetch_call_log_summary(t2, "describe")
@@ -206,6 +213,7 @@ async def test_search_cache_user_isolation_and_no_cross_user_invalidation(gatewa
     unique_task = f"在分析数据库运行只读 SQL 查询统计数据 ({uuid.uuid4().hex[:6]})"
     tb1, tb2, ta1, tb3 = (f"tr_iso_{tag}_{uuid.uuid4().hex[:6]}" for tag in ("b1", "b2", "a1", "b3"))
 
+    pool = await create_pg_pool()
     redis_client = await create_redis_client()
     try:
         # 1. user_b 先检索并写热缓存（仅 common 角色，看不到 database_query_readonly）
@@ -239,7 +247,7 @@ async def test_search_cache_user_isolation_and_no_cross_user_invalidation(gatewa
                 (user_a,),
             )
             await conn.commit()
-        await bump_perm_version(redis_client)
+        await bump_perm_version(pool, redis_client)
 
         # 4. user_a 检索同一 query：不串 user_b 缓存，能看到 database_query_readonly
         async with _make_client(gateway_server, user_id=user_a, roles=["common"], trace_id=ta1) as client:
@@ -271,8 +279,9 @@ async def test_search_cache_user_isolation_and_no_cross_user_invalidation(gatewa
                 (user_a,),
             )
             await conn.commit()
-        await bump_perm_version(redis_client)
+        await bump_perm_version(pool, redis_client)
         await redis_client.aclose()
+        await pool.close()
 
     assert (await _fetch_call_log_summary(tb1, "search"))["cache_hit"] is False
     assert (await _fetch_call_log_summary(tb2, "search"))["cache_hit"] is True

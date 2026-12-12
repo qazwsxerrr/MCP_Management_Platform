@@ -1,8 +1,10 @@
-"""初始化 PostgreSQL 表结构、同步下游 MCP 清单、批量调用在线 Embedding 并入库 tool_registry。
+"""显式初始化 PostgreSQL 表结构、从静态 YAML 导入种子服务、批量调用在线 Embedding 并入库 tool_registry。
+
+说明：仅用于空库显式初始化；当 PostgreSQL `gateway_runtime_state` 已存在时默认拒绝覆盖已有开发数据。
 
 运行方式：
     .venv\\Scripts\\python.exe -m backend.cli.seed
-    .venv\\Scripts\\python.exe -m backend.cli.seed --force
+    .venv\\Scripts\\python.exe -m backend.cli.seed --force --allow-reset
 """
 
 from __future__ import annotations
@@ -23,15 +25,14 @@ from backend.control.onboarding import (
     compute_schema_hash,
     compute_tool_content_hash,
 )
-from backend.control.registry import sync_servers_to_db
+from backend.control.registry import import_servers_from_yaml
 from backend.core.database import (
-    bump_perm_version,
-    bump_registry_version,
+    RuntimeVersionState,
     create_embeddings,
     create_pg_pool,
     create_redis_client,
     ensure_selector_event_loop_on_windows,
-    set_active_index_version,
+    sync_runtime_state_to_redis,
 )
 from backend.core.logging import setup_logging
 from backend.core.schema import DEFAULT_SEED_INDEX_VERSION, ensure_tables, sync_active_snapshot_from_registry
@@ -95,8 +96,8 @@ def _meta_params(tool: dict[str, Any], stripped_fields: Collection[str]) -> tupl
     )
 
 
-async def seed_database(*, force: bool = False) -> dict[str, Any]:
-    """执行建表、下游注册表同步、100 工具批量向量化入库、生成初始影子快照并递增 Redis 版本号。"""
+async def seed_database(*, force: bool = False, allow_reset: bool = False) -> dict[str, Any]:
+    """显式初始化空库：建表、导入静态种子服务、100 工具批量向量化入库、生成初始快照并写入 PG 权威版本状态。"""
     settings = get_settings()
     policy = get_gateway_policy_config()
     setup_logging(settings.log_level)
@@ -113,7 +114,20 @@ async def seed_database(*, force: bool = False) -> dict[str, Any]:
     embeddings = create_embeddings(settings)
     try:
         await ensure_tables(pool, settings.embedding_dim)
-        await sync_servers_to_db(pool)
+        async with pool.connection() as conn:
+            existing_state = await (
+                await conn.execute(
+                    "SELECT active_index_version, registry_version, perm_version FROM gateway_runtime_state WHERE id = 1;"
+                )
+            ).fetchone()
+        if existing_state is not None and not allow_reset:
+            raise RuntimeError(
+                f"PostgreSQL 已有正式版本状态 (active={existing_state['active_index_version']}, "
+                f"reg={existing_state['registry_version']}, perm={existing_state['perm_version']})，"
+                f"禁止通过 seed 重置已有开发数据；如确需重置请显式传入 --allow-reset。"
+            )
+
+        await import_servers_from_yaml(pool, overwrite=allow_reset)
 
         async with pool.connection() as conn:
             rows = await (
@@ -151,9 +165,9 @@ async def seed_database(*, force: bool = False) -> dict[str, Any]:
                 server_name, category, require_approval, raw_description, raw_schema_hash, schema_hash,
                 examples, constraints, tenant_ids,
                 is_enabled, schema_version, cacheable, cache_ttl_sec,
-                cache_entity_type, cache_entity_arg, cache_scope, content_hash, embedding, updated_at
+                cache_entity_type, cache_entity_arg, cache_scope, is_published, first_published_at, content_hash, embedding, updated_at
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, NOW(), %s, %s, NOW())
             ON CONFLICT (tool_name) DO UPDATE SET
                 description = EXCLUDED.description, input_schema = EXCLUDED.input_schema,
                 server_name = EXCLUDED.server_name,
@@ -161,7 +175,9 @@ async def seed_database(*, force: bool = False) -> dict[str, Any]:
                 raw_description = EXCLUDED.raw_description, raw_schema_hash = EXCLUDED.raw_schema_hash,
                 schema_hash = EXCLUDED.schema_hash,
                 examples = EXCLUDED.examples, constraints = EXCLUDED.constraints,
-                tenant_ids = EXCLUDED.tenant_ids, is_enabled = EXCLUDED.is_enabled,
+                tenant_ids = EXCLUDED.tenant_ids, is_published = TRUE,
+                first_published_at = COALESCE(tool_registry.first_published_at, NOW()),
+                is_enabled = EXCLUDED.is_enabled,
                 schema_version = EXCLUDED.schema_version, cacheable = EXCLUDED.cacheable,
                 cache_ttl_sec = EXCLUDED.cache_ttl_sec, cache_entity_type = EXCLUDED.cache_entity_type,
                 cache_entity_arg = EXCLUDED.cache_entity_arg, cache_scope = EXCLUDED.cache_scope,
@@ -175,7 +191,10 @@ async def seed_database(*, force: bool = False) -> dict[str, Any]:
                 examples = %s, constraints = %s,
                 tenant_ids = %s, is_enabled = %s, schema_version = %s,
                 cacheable = %s, cache_ttl_sec = %s,
-                cache_entity_type = %s, cache_entity_arg = %s, cache_scope = %s, updated_at = NOW()
+                cache_entity_type = %s, cache_entity_arg = %s, cache_scope = %s,
+                is_published = TRUE,
+                first_published_at = COALESCE(first_published_at, NOW()),
+                updated_at = NOW()
             WHERE tool_name = %s;
         """
 
@@ -204,8 +223,8 @@ async def seed_database(*, force: bool = False) -> dict[str, Any]:
                         ),
                     )
                 cur = await conn.execute(
-                    "UPDATE tool_registry SET is_enabled = FALSE, updated_at = NOW() "
-                    "WHERE server_name = %s AND NOT (tool_name = ANY(%s::text[])) AND is_enabled = TRUE;",
+                    "UPDATE tool_registry SET is_published = FALSE, updated_at = NOW() "
+                    "WHERE server_name = %s AND NOT (tool_name = ANY(%s::text[])) AND is_published = TRUE;",
                     ("mock_fleet", [t["tool_name"] for t in tools]),
                 )
                 retired = cur.rowcount
@@ -216,19 +235,66 @@ async def seed_database(*, force: bool = False) -> dict[str, Any]:
             index_version=DEFAULT_SEED_INDEX_VERSION,
             embedding_model=settings.embedding_model,
         )
-        await set_active_index_version(redis_client, DEFAULT_SEED_INDEX_VERSION, record_previous=False)
-        registry_version = await bump_registry_version(redis_client)
-        perm_version = await bump_perm_version(redis_client)
+
+        async with pool.connection() as conn:
+            async with conn.transaction():
+                state_row = await (
+                    await conn.execute(
+                        """
+                        INSERT INTO gateway_runtime_state (
+                            id, active_index_version, prev_index_version, registry_version, perm_version, updated_at
+                        )
+                        VALUES (1, %s, NULL, 1, 1, NOW())
+                        ON CONFLICT (id) DO UPDATE SET
+                            active_index_version = EXCLUDED.active_index_version,
+                            prev_index_version = NULL,
+                            registry_version = gateway_runtime_state.registry_version + 1,
+                            perm_version = gateway_runtime_state.perm_version + 1,
+                            updated_at = NOW()
+                        RETURNING active_index_version, prev_index_version, registry_version, perm_version;
+                        """,
+                        (DEFAULT_SEED_INDEX_VERSION,),
+                    )
+                ).fetchone()
+                assert state_row is not None
+                await conn.execute(
+                    """
+                    INSERT INTO published_index_version (
+                        index_version, previous_version, commit_action, promoted_at, last_activated_at, tool_count, notes
+                    )
+                    VALUES (%s, NULL, 'seed', NOW(), NOW(), %s, 'Explicit CLI seed')
+                    ON CONFLICT (index_version) DO UPDATE SET
+                        last_activated_at = NOW(),
+                        tool_count = EXCLUDED.tool_count;
+                    """,
+                    (DEFAULT_SEED_INDEX_VERSION, snapshot_rows),
+                )
+
+        new_state = RuntimeVersionState(
+            active_index_version=str(state_row["active_index_version"]),
+            prev_index_version=None,
+            registry_version=int(state_row["registry_version"]),
+            perm_version=int(state_row["perm_version"]),
+        )
+        await sync_runtime_state_to_redis(
+            redis_client,
+            new_state,
+            notify_policy=True,
+            notify_runtime=True,
+            event_type="seed",
+            allow_equal=True,
+            allow_rebuild=True,
+        )
         logger.info(
-            "工具库入库完成: 总计 {} 个 | 新向量化 {} 个 | Hash 未变跳过 {} 个 | snapshot={}({}) | policies={} | registry_version={} | perm_version={}",
+            "工具库显式初始化完成: 总计 {} 个 | 新向量化 {} 个 | Hash 未变跳过 {} 个 | snapshot={}({}) | policies={} | registry_version={} | perm_version={}",
             len(tools),
             len(to_embed),
             len(skipped),
             DEFAULT_SEED_INDEX_VERSION,
             snapshot_rows,
             policy_count,
-            registry_version,
-            perm_version,
+            new_state.registry_version,
+            new_state.perm_version,
         )
         return {
             "total": len(tools),
@@ -236,10 +302,10 @@ async def seed_database(*, force: bool = False) -> dict[str, Any]:
             "skipped": len(skipped),
             "retired": retired,
             "snapshot_rows": snapshot_rows,
-            "active_index_version": DEFAULT_SEED_INDEX_VERSION,
+            "active_index_version": new_state.active_index_version,
             "policies": policy_count,
-            "registry_version": registry_version,
-            "perm_version": perm_version,
+            "registry_version": new_state.registry_version,
+            "perm_version": new_state.perm_version,
         }
     finally:
         await redis_client.aclose()
@@ -247,11 +313,12 @@ async def seed_database(*, force: bool = False) -> dict[str, Any]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="初始化 MCP 管理平台数据库并批量向量化入库")
+    parser = argparse.ArgumentParser(description="显式初始化 MCP 管理平台数据库并批量向量化入库")
     parser.add_argument("--force", action="store_true", help="强制重新计算全部工具的 Embedding")
+    parser.add_argument("--allow-reset", action="store_true", help="显式允许覆盖已初始化的数据库状态")
     args = parser.parse_args()
     ensure_selector_event_loop_on_windows()
-    print(f"[OK] seed_database 完成: {asyncio.run(seed_database(force=args.force))}")
+    print(f"[OK] seed_database 完成: {asyncio.run(seed_database(force=args.force, allow_reset=args.allow_reset))}")
 
 
 if __name__ == "__main__":
