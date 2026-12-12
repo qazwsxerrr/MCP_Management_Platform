@@ -34,6 +34,7 @@ from backend.core.database import (
 )
 from backend.core.server_registry import MCPServerConfig
 from backend.core.settings import PROJECT_ROOT, get_settings
+from conftest import cleanup_test_release_records, grant_test_release_pass
 
 
 def _free_port() -> int:
@@ -247,6 +248,10 @@ def test_web_api_openapi_and_routes_registered() -> None:
         "/api/tools/{tool_name}/approval",
         "/api/snapshots",
         "/api/snapshots/{index_version}",
+        "/api/releases",
+        "/api/releases/{release_id}",
+        "/api/releases/{release_id}/eval-cases",
+        "/api/releases/{release_id}/promote",
         "/api/eval/sets",
         "/api/eval/sets/{name}",
         "/api/eval/sets/{name}/download",
@@ -380,6 +385,7 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
 
     app = create_web_api_app(extra_cache_path=extra_cache)
     created_versions: list[str] = []
+    created_release_handles: list[dict[str, str | None]] = []
     original_active: str | None = None
     original_prev: str | None = None
 
@@ -499,9 +505,9 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
                 assert baseline_file.exists()
 
                 bases_list = (await client.get("/api/eval/baselines")).json()
-                assert any(b["name"] == baseline_name for b in bases_list["baselines"])
+                assert any(b["index_version"] == original_active for b in bases_list["baselines"])
 
-                # 6. 步骤 ④：对候选待发版本执行发布前评测（SSE）
+                # 6. 步骤 ④：对候选待发版本执行抽样调试评测（SSE，抽样不授予发布资格）
                 gate_resp = await client.post(
                     "/api/governance/gate",
                     json={
@@ -528,6 +534,7 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
                 gate_report = (await client.get(f"/api/jobs/{gate_job_id}")).json()["result"]
                 assert gate_report["shadow_mode"] is True
                 assert gate_report["baseline_summary"] is not None
+                assert gate_report["is_release_eligible"] is False
                 assert gate_report["extra_capture_summary"]["llm_captured_count"] >= 4
                 assert gate_report["extra_capture_summary"]["llm_captured_cases"][0]["capture_llm_trace"]["model_used"]
                 assert gate_report["gate"]["decision"] in {"PASS", "BLOCK"}
@@ -547,7 +554,18 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
                 created_versions.append(ovr_ver)
                 assert ovr_data["effective_description"].startswith("按 HS 编码")
 
-                # 8. 步骤 ⑤：发布上线并验证对话台身份可见性立刻生效
+                # 8. 04 门禁强校验：未对覆盖后的新候选 ovr_ver 执行完整正式评测，直接发布必须返回 409 拒绝
+                prom_denied = await client.post("/api/governance/promote", json={"target_version": ovr_ver})
+                assert prom_denied.status_code == 409
+
+                # 绑定该覆盖快照自身的完整正式 PASS 后再发布上线，并验证对话台身份可见性立刻生效
+                rel_handle = await grant_test_release_pass(
+                    app.state.ctx.pool,
+                    base_version=original_active,
+                    candidate_version=ovr_ver,
+                    server_name=server_name,
+                )
+                created_release_handles.append(rel_handle)
                 prom = await client.post("/api/governance/promote", json={"target_version": ovr_ver})
                 assert prom.status_code == 200
                 assert prom.json()["active_index_version"] == ovr_ver
@@ -592,8 +610,10 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
         try:
             if original_active and await get_active_index_version(pool, redis_client) != original_active:
                 await rollback_index_version(original_active, pool=pool, redis_client=redis_client)
+            await cleanup_test_release_records(pool, created_release_handles)
             async with pool.connection() as conn:
                 async with conn.transaction():
+                    await conn.execute("DELETE FROM release_batch WHERE server_name = %s;", (server_name,))
                     if created_versions:
                         await conn.execute(
                             "DELETE FROM published_index_version WHERE index_version = ANY(%s::text[]);",

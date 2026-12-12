@@ -19,6 +19,7 @@ from loguru import logger
 from psycopg_pool import AsyncConnectionPool
 
 from backend.control.registry import managed_control_deps
+from backend.control.release_store import resolve_and_verify_release_in_tx
 from backend.control.snapshot import REG_COLS, prune_old_snapshots
 from backend.core.database import (
     PostCommitSyncError,
@@ -68,6 +69,23 @@ class DuplicateCommitError(ReleaseConflictError):
     """目标版本已是当前正式生效版本，拒绝重复提交。"""
 
 
+class ReleaseGateBlockedError(ReleaseConflictError):
+    """候选版本未满足发布批次与全量评测门禁资格，后端统一拒绝发布（对应 HTTP 409）。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reasons: list[str] | None = None,
+        release_id: str | None = None,
+        target_version: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.reasons = reasons or [message]
+        self.release_id = release_id
+        self.target_version = target_version
+
+
 PreCommitCheckFn = Callable[[Any, RuntimeVersionState, str], Awaitable[None]]
 
 
@@ -83,22 +101,47 @@ async def commit_published_version(
     pool: AsyncConnectionPool | None = None,
     redis_client: aioredis.Redis | None = None,
 ) -> dict[str, Any]:
-    """发布与回滚共用的唯一正式提交入口（下一阶段 04 Release 资格复核直接复用此入口与 pre_commit_check 钩子）。"""
-    async with managed_control_deps(pool=pool, redis_client=redis_client) as (_, eff_pool, eff_redis, _):
+    """发布与回滚共用的唯一正式提交入口（在单 PostgreSQL 事务内串行执行 Release 门禁复核与正式切流）。"""
+    async with managed_control_deps(pool=pool, redis_client=redis_client) as (settings, eff_pool, eff_redis, _):
+        resolved_release_id = release_id.strip() if release_id and release_id.strip() else None
+        bound_eval_run_id: str | None = None
+        restored_baseline_eval_run_id: str | None = None
+        locked_batch: dict[str, Any] | None = None
+
         async with eff_pool.connection() as conn:
             async with conn.transaction():
                 # 1. 串行行锁读取当前权威运行版本状态
                 current_state = await read_runtime_state_from_pg(eff_pool, conn=conn, for_update=True)
 
-                # 2. 解析目标版本
+                # 2. 解析目标版本与关联 Release 批次
+                eligible_ok = True
+                block_reasons: list[str] = []
+                verified_eval: dict[str, Any] | None = None
                 if action == "rollback":
                     resolved_target = (target_version or "").strip() or (current_state.prev_index_version or "")
                     if not resolved_target:
                         raise ValueError("未指定回滚目标版本，且 PostgreSQL 中无上一正式版本记录")
                 else:
-                    resolved_target = (target_version or "").strip()
+                    if not (target_version and target_version.strip()) and not resolved_release_id:
+                        raise ValueError("target_version 与 release_id 不能同时为空")
+                    locked_batch, resolved_target, eligible_ok, block_reasons, verified_eval = (
+                        await resolve_and_verify_release_in_tx(
+                            conn,
+                            pool=eff_pool,
+                            current_state=current_state,
+                            target_version=target_version,
+                            release_id=resolved_release_id,
+                            settings=settings,
+                        )
+                    )
                     if not resolved_target:
-                        raise ValueError("target_version 不能为空")
+                        raise ReleaseGateBlockedError(
+                            "；".join(block_reasons) or f"发布批次 {resolved_release_id} 无待发候选版本，禁止发布",
+                            reasons=block_reasons,
+                            release_id=resolved_release_id,
+                        )
+                    if locked_batch is not None:
+                        resolved_release_id = str(locked_batch["release_id"])
 
                 # 3. 拦截重复提交与并发基线过期
                 if resolved_target == current_state.active_index_version:
@@ -132,7 +175,7 @@ async def commit_published_version(
                 if action == "rollback":
                     pub_row = await (
                         await conn.execute(
-                            "SELECT index_version FROM published_index_version WHERE index_version = %s;",
+                            "SELECT index_version, baseline_eval_run_id FROM published_index_version WHERE index_version = %s;",
                             (resolved_target,),
                         )
                     ).fetchone()
@@ -140,6 +183,7 @@ async def commit_published_version(
                         raise ValueError(
                             f"目标版本 {resolved_target} 从未正式发布，禁止作为回滚目标"
                         )
+                    restored_baseline_eval_run_id = pub_row.get("baseline_eval_run_id")
                 else:
                     missing_base_tools = [
                         str(r["tool_name"])
@@ -161,6 +205,18 @@ async def commit_published_version(
                             f"候选版本 {resolved_target} 基于旧正式版本 {recorded_bases[0]} 构建，"
                             f"当前正式版本已推进为 {current_state.active_index_version}，拒绝旧候选覆盖新状态"
                         )
+
+                    # 4b. 04 统一 Release 批次与全量评测门禁资格复核（全入口强制校验）
+                    if locked_batch is None or not eligible_ok or verified_eval is None:
+                        if locked_batch and str(locked_batch.get("base_version") or "") != current_state.active_index_version:
+                            raise ReleaseConflictError("；".join(block_reasons))
+                        raise ReleaseGateBlockedError(
+                            "发布资格复核未通过：" + "；".join(block_reasons),
+                            reasons=block_reasons,
+                            release_id=resolved_release_id,
+                            target_version=resolved_target,
+                        )
+                    bound_eval_run_id = str(verified_eval["eval_run_id"])
 
                 # 5. 预留扩展点：04 阶段在同事务内校验 Release 批次、评测资格并更新批次状态
                 if pre_commit_check is not None:
@@ -259,12 +315,13 @@ async def commit_published_version(
                         """
                         INSERT INTO published_index_version (
                             index_version, previous_version, commit_action, release_id,
-                            promoted_at, last_activated_at, tool_count, notes
+                            baseline_eval_run_id, promoted_at, last_activated_at, tool_count, notes
                         )
-                        VALUES (%s, %s, 'promote', %s, NOW(), NOW(), %s, %s)
+                        VALUES (%s, %s, 'promote', %s, %s, NOW(), NOW(), %s, %s)
                         ON CONFLICT (index_version) DO UPDATE SET
                             previous_version = EXCLUDED.previous_version,
                             release_id = COALESCE(EXCLUDED.release_id, published_index_version.release_id),
+                            baseline_eval_run_id = COALESCE(EXCLUDED.baseline_eval_run_id, published_index_version.baseline_eval_run_id),
                             last_activated_at = NOW(),
                             tool_count = EXCLUDED.tool_count,
                             notes = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE published_index_version.notes END;
@@ -272,11 +329,17 @@ async def commit_published_version(
                         (
                             resolved_target,
                             current_state.active_index_version,
-                            release_id,
+                            resolved_release_id,
+                            bound_eval_run_id,
                             len(target_member_names),
                             notes.strip(),
                         ),
                     )
+                    if locked_batch is not None:
+                        await conn.execute(
+                            "UPDATE release_batch SET status = 'published', published_at = NOW(), last_error = NULL WHERE release_id = %s;",
+                            (resolved_release_id,),
+                        )
                 else:
                     await conn.execute(
                         """
@@ -291,7 +354,9 @@ async def commit_published_version(
         # 10. PostgreSQL 事务已成功提交 -> 刷新 Redis 副本并广播变更通知
         committed_result: dict[str, Any] = {
             "commit_action": action,
-            "release_id": release_id,
+            "release_id": resolved_release_id,
+            "eval_run_id": bound_eval_run_id,
+            "restored_baseline_eval_run_id": restored_baseline_eval_run_id,
             "previous_version": current_state.active_index_version,
             "rolled_back_from": current_state.active_index_version if action == "rollback" else None,
             "active_index_version": new_state.active_index_version,
@@ -355,7 +420,7 @@ async def commit_published_version(
 
 
 async def promote_index_version(
-    target_version: str,
+    target_version: str | None = None,
     *,
     expected_active_version: str | None = None,
     release_id: str | None = None,

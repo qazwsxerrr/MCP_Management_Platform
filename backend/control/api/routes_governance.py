@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,7 +15,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from fastapi.responses import FileResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
-from backend.control.api.jobs import EventEmitFn, GovernanceJob
+from backend.control.api.jobs import EventEmitFn, GovernanceJob, JobConflictError
 from backend.control.api.routes_chat import format_call_log_row
 from backend.control.api.schemas import (
     BaselineRefreshRequest,
@@ -22,13 +23,14 @@ from backend.control.api.schemas import (
     GateRequest,
     OverrideRequest,
     PromoteRequest,
+    ReleaseEvalCasesUpdateRequest,
     RollbackRequest,
     ServerUpsertRequest,
     SetToolApprovalRequest,
     SyncRequest,
     ToggleToolRequest,
 )
-from backend.control.evaluation.retrieval import run_release_gate
+from backend.control.evaluation.retrieval import run_formal_baseline_eval, run_release_gate
 from backend.control.registry import (
     delete_server_in_db,
     set_tool_require_approval,
@@ -36,13 +38,21 @@ from backend.control.registry import (
     upsert_server_in_db,
 )
 from backend.control.release import promote_index_version, rollback_index_version
+from backend.control.release_store import (
+    create_release_batch,
+    find_release_by_candidate,
+    get_release_batch_detail,
+    list_formal_baselines,
+    list_release_batches,
+    update_release_eval_cases,
+)
 from backend.control.snapshot import stage_description_override
 from backend.control.sync import stage_server_sync
 from backend.core.database import (
     read_runtime_state_from_pg,
     read_runtime_state_from_redis,
 )
-from backend.core.server_registry import MCPServerConfig, list_registered_servers
+from backend.core.server_registry import MCPServerConfig, get_server_by_name, list_registered_servers
 from backend.core.settings import MOCK_FIXTURES_DIR, PROJECT_ROOT
 
 router = APIRouter(prefix="/api", tags=["governance"])
@@ -416,10 +426,17 @@ async def list_snapshots(request: Request) -> dict[str, Any]:
                        COUNT(*) FILTER (WHERE s.change_type = 'disabled')::int AS disabled_count,
                        MAX(s.base_index_version) AS base_index_version,
                        ARRAY_AGG(DISTINCT s.server_name ORDER BY s.server_name) AS servers,
-                       (p.index_version IS NOT NULL) AS is_published
+                       (p.index_version IS NOT NULL) AS is_published,
+                       p.release_id AS published_release_id,
+                       p.baseline_eval_run_id AS baseline_eval_run_id,
+                       EXISTS (
+                           SELECT 1 FROM release_batch rb
+                           WHERE rb.current_candidate_version = s.index_version
+                             AND rb.status IN ('syncing', 'staged')
+                       ) AS is_pending_candidate
                 FROM tool_index_snapshot s
                 LEFT JOIN published_index_version p ON p.index_version = s.index_version
-                GROUP BY s.index_version, p.index_version
+                GROUP BY s.index_version, p.index_version, p.release_id, p.baseline_eval_run_id
                 ORDER BY MAX(s.created_at) DESC;
                 """
             )
@@ -431,6 +448,8 @@ async def list_snapshots(request: Request) -> dict[str, Any]:
             "is_active": r["index_version"] == active_ver,
             "is_previous": r["index_version"] == prev_ver,
             "is_published": bool(r["is_published"]),
+            "has_baseline": bool(r.get("baseline_eval_run_id")),
+            "is_pending_candidate": bool(r.get("is_pending_candidate")),
         }
         for r in rows
     ]
@@ -464,11 +483,93 @@ async def delete_snapshot(index_version: str, request: Request) -> dict[str, Any
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="不能删除曾正式发布的可回滚历史快照",
                 )
+            pending_rel = await (
+                await conn.execute(
+                    "SELECT release_id FROM release_batch WHERE current_candidate_version = %s AND status IN ('syncing', 'staged') LIMIT 1;",
+                    (target,),
+                )
+            ).fetchone()
+            if pending_rel is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"不能删除待处理发布批次 ({pending_rel['release_id']}) 的当前候选快照",
+                )
             cur = await conn.execute("DELETE FROM tool_index_snapshot WHERE index_version = %s;", (target,))
             deleted_rows = int(cur.rowcount or 0)
     if deleted_rows == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"未找到快照版本: {target}")
     return {"index_version": target, "deleted_rows": deleted_rows, "deleted": True}
+
+
+# -------------------- Release 发布批次 --------------------
+
+
+@router.get("/releases")
+async def get_releases(
+    request: Request,
+    limit: int = Query(default=30, ge=1, le=200),
+    server_name: str | None = Query(default=None),
+) -> dict[str, Any]:
+    ctx = _get_state(request)
+    state = await read_runtime_state_from_pg(ctx.pool)
+    releases = await list_release_batches(
+        ctx.pool,
+        limit=limit,
+        server_name=server_name,
+        running_job_ids=ctx.jobs.running_job_ids(),
+        settings=ctx.settings,
+    )
+    return {"active_index_version": state.active_index_version, "count": len(releases), "releases": releases}
+
+
+@router.get("/releases/{release_id}")
+async def get_release_detail(release_id: str, request: Request) -> dict[str, Any]:
+    ctx = _get_state(request)
+    detail = await get_release_batch_detail(
+        ctx.pool, release_id.strip(), running_job_ids=ctx.jobs.running_job_ids(), settings=ctx.settings
+    )
+    if detail is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"未找到发布批次: {release_id}")
+    return detail
+
+
+@router.put("/releases/{release_id}/eval-cases")
+async def save_release_eval_cases(
+    release_id: str,
+    req: ReleaseEvalCasesUpdateRequest,
+    request: Request,
+) -> dict[str, Any]:
+    ctx = _get_state(request)
+    await update_release_eval_cases(
+        ctx.pool,
+        release_id=release_id.strip(),
+        cases=[c.model_dump(mode="json") for c in req.cases],
+    )
+    detail = await get_release_batch_detail(
+        ctx.pool, release_id.strip(), running_job_ids=ctx.jobs.running_job_ids(), settings=ctx.settings
+    )
+    assert detail is not None
+    return detail
+
+
+@router.post("/releases/{release_id}/promote")
+async def promote_release_endpoint(
+    release_id: str,
+    req: PromoteRequest,
+    request: Request,
+) -> dict[str, Any]:
+    ctx = _get_state(request)
+    res = await promote_index_version(
+        req.target_version.strip() if req.target_version and req.target_version.strip() else None,
+        release_id=release_id.strip(),
+        expected_active_version=req.expected_active_version,
+        notes=req.notes,
+        keep_recent_versions=req.keep_recent_versions,
+        pool=ctx.pool,
+        redis_client=ctx.redis,
+    )
+    ctx.policy_engine.invalidate_local_cache()
+    return res
 
 
 # -------------------- 候选评测集与基线管理 --------------------
@@ -551,23 +652,7 @@ async def delete_eval_set(name: str) -> dict[str, Any]:
 async def list_baselines(request: Request) -> dict[str, Any]:
     ctx = _get_state(request)
     active_ver = (await read_runtime_state_from_pg(ctx.pool)).active_index_version
-    baselines: list[dict[str, Any]] = []
-    if _BASELINES_DIR.exists():
-        for path in sorted(_BASELINES_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
-            try:
-                doc = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if not isinstance(doc, dict) or not isinstance(doc.get("summary"), dict) or not isinstance(doc.get("results"), list):
-                continue
-            baselines.append({
-                "name": path.stem,
-                "path": _to_rel_display(path),
-                "mode": doc.get("mode") or "replay",
-                "index_version": doc.get("index_version"),
-                "updated_at": datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).isoformat(),
-                "summary": doc["summary"],
-            })
+    baselines = await list_formal_baselines(ctx.pool)
     return {
         "active_index_version": active_ver,
         "snapshot_ready": ctx.snapshot_path.exists(),
@@ -584,17 +669,27 @@ async def refresh_baseline(req: BaselineRefreshRequest, request: Request) -> dic
     _BASELINES_DIR.mkdir(parents=True, exist_ok=True)
 
     async def _runner(emit: EventEmitFn) -> dict[str, Any]:
-        report = await run_release_gate(
-            index_version=None,
-            save_baseline_path=target_path,
-            snapshot_path=ctx.snapshot_path,
-            extra_cache_path=ctx.extra_cache_path,
-            limit=req.limit,
-            concurrency=req.concurrency,
-            output_path=target_path,
-            min_cases_per_new_tool=0,
-            on_event=emit,
-        )
+        if req.limit is None:
+            report = await run_formal_baseline_eval(
+                snapshot_path=ctx.snapshot_path,
+                save_baseline_path=target_path,
+                concurrency=req.concurrency,
+                on_event=emit,
+                pool=ctx.pool,
+            )
+        else:
+            report = await run_release_gate(
+                index_version=None,
+                save_baseline_path=target_path,
+                snapshot_path=ctx.snapshot_path,
+                extra_cache_path=ctx.extra_cache_path,
+                limit=req.limit,
+                concurrency=req.concurrency,
+                output_path=target_path,
+                min_cases_per_new_tool=0,
+                on_event=emit,
+                pool=ctx.pool,
+            )
         return {**report, "saved_baseline_path": _to_rel_display(target_path), "baseline_name": stem}
 
     job = ctx.jobs.start_job(
@@ -613,6 +708,19 @@ async def refresh_baseline(req: BaselineRefreshRequest, request: Request) -> dic
 async def start_sync_job(req: SyncRequest, request: Request) -> dict[str, Any]:
     ctx = _get_state(request)
     srv_name = req.server_name.strip()
+    server = await get_server_by_name(ctx.pool, srv_name)
+    if server is None:
+        raise ValueError(f"未在 mcp_server 表中找到下游服务: {srv_name}")
+    if not server.is_enabled:
+        raise ValueError(f"下游服务 {srv_name} 当前处于禁用状态 (is_enabled=false)")
+
+    active_ver = (await read_runtime_state_from_pg(ctx.pool)).active_index_version
+    job_id = f"job_sync_{uuid.uuid4().hex[:10]}"
+    batch = await create_release_batch(
+        ctx.pool, server_name=srv_name, base_version=active_ver, sync_job_id=job_id, operator="web_api"
+    )
+    release_id = str(batch["release_id"])
+
     eval_stem = (
         _sanitize_stem(req.eval_set_name, field_label="eval_set_name")
         if req.eval_set_name and req.eval_set_name.strip()
@@ -627,6 +735,10 @@ async def start_sync_job(req: SyncRequest, request: Request) -> dict[str, Any]:
             disable_missing=req.disable_missing,
             target_roles=req.roles,
             export_eval_path=export_path,
+            eval_set_name=eval_stem,
+            release_id=release_id,
+            sync_job_id=job_id,
+            operator="web_api",
             on_event=emit,
             pool=ctx.pool,
             redis_client=ctx.redis,
@@ -639,12 +751,20 @@ async def start_sync_job(req: SyncRequest, request: Request) -> dict[str, Any]:
             summary["eval_set_name"] = None
         return summary
 
-    job = ctx.jobs.start_job(
-        job_type="sync",
-        target=srv_name,
-        runner=_runner,
-        exclusive_key=f"sync:{srv_name}",
-    )
+    try:
+        job = ctx.jobs.start_job(
+            job_type="sync",
+            target=srv_name,
+            runner=_runner,
+            exclusive_key=f"sync:{srv_name}",
+            release_id=release_id,
+            job_id=job_id,
+        )
+    except JobConflictError:
+        async with ctx.pool.connection() as conn:
+            async with conn.transaction():
+                await conn.execute("DELETE FROM release_batch WHERE release_id = %s;", (release_id,))
+        raise
     return job.to_summary(include_result=False)
 
 
@@ -658,11 +778,22 @@ async def start_gate_job(req: GateRequest, request: Request) -> dict[str, Any]:
     elif req.extra_eval_path and req.extra_eval_path.strip():
         extra_file = _resolve_readable_file(req.extra_eval_path)
 
+    resolved_release_id = req.release_id.strip() if req.release_id and req.release_id.strip() else None
+    resolved_cand = req.candidate_version.strip() if req.candidate_version and req.candidate_version.strip() else None
+    if not resolved_release_id and not resolved_cand:
+        raise ValueError("release_id 与 candidate_version 不能同时为空")
+    if resolved_cand and not resolved_release_id:
+        found = await find_release_by_candidate(ctx.pool, resolved_cand)
+        if found:
+            resolved_release_id = str(found["release_id"])
+
     out_path = (_CACHE_DIR / "llm_replay_eval.json").resolve()
+    job_id = f"job_gate_{uuid.uuid4().hex[:10]}"
 
     async def _runner(emit: EventEmitFn) -> dict[str, Any]:
         report = await run_release_gate(
-            index_version=req.candidate_version.strip(),
+            index_version=resolved_cand,
+            release_id=resolved_release_id,
             baseline_path=baseline_file,
             extra_eval_path=extra_file,
             snapshot_path=ctx.snapshot_path,
@@ -673,18 +804,21 @@ async def start_gate_job(req: GateRequest, request: Request) -> dict[str, Any]:
             output_path=out_path,
             min_cases_per_new_tool=req.min_cases_per_new_tool,
             max_mrr_drop=req.max_mrr_drop,
+            job_id=job_id,
             on_event=emit,
+            pool=ctx.pool,
         )
-        if report.get("baseline_path"):
-            report["baseline_path"] = _to_rel_display(Path(report["baseline_path"]))
         if report.get("snapshot_path"):
             report["snapshot_path"] = _to_rel_display(Path(report["snapshot_path"]))
         return report
 
     job = ctx.jobs.start_job(
         job_type="gate",
-        target=req.candidate_version.strip(),
+        target=resolved_cand or resolved_release_id or "",
         runner=_runner,
+        exclusive_key=f"gate:{resolved_release_id}" if resolved_release_id else None,
+        release_id=resolved_release_id,
+        job_id=job_id,
     )
     return job.to_summary(include_result=False)
 
@@ -696,6 +830,8 @@ async def apply_description_override(req: OverrideRequest, request: Request) -> 
         req.tool_name.strip(),
         req.description_override,
         base_version=req.base_version,
+        release_id=req.release_id,
+        operator="web_api",
         pool=ctx.pool,
         redis_client=ctx.redis,
         embeddings=ctx.embeddings,
@@ -706,8 +842,10 @@ async def apply_description_override(req: OverrideRequest, request: Request) -> 
 async def promote_version(req: PromoteRequest, request: Request) -> dict[str, Any]:
     ctx = _get_state(request)
     res = await promote_index_version(
-        req.target_version.strip(),
+        req.target_version.strip() if req.target_version and req.target_version.strip() else None,
+        release_id=req.release_id.strip() if req.release_id and req.release_id.strip() else None,
         expected_active_version=req.expected_active_version,
+        notes=req.notes,
         keep_recent_versions=req.keep_recent_versions,
         pool=ctx.pool,
         redis_client=ctx.redis,

@@ -30,7 +30,7 @@ from backend.control.api.jobs import GovernanceJobManager, JobConflictError
 from backend.control.api.routes_chat import router as chat_router
 from backend.control.api.routes_governance import router as governance_router
 from backend.control.evaluation.retrieval import EXTRA_CAPTURE_CACHE_PATH, SNAPSHOT_PATH
-from backend.control.release import ReleaseConflictError
+from backend.control.release import ReleaseConflictError, ReleaseGateBlockedError
 from backend.core.database import (
     PostCommitSyncError,
     create_embeddings,
@@ -191,12 +191,17 @@ def create_web_api_app(
 
     @app.exception_handler(ReleaseConflictError)
     async def _handle_release_conflict(_request: Request, exc: ReleaseConflictError) -> JSONResponse:
+        detail = (
+            {"reasons": exc.reasons, "release_id": exc.release_id, "target_version": exc.target_version}
+            if isinstance(exc, ReleaseGateBlockedError)
+            else None
+        )
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,
             content={
                 "error_type": type(exc).__name__,
                 "message": str(exc),
-                "detail": None,
+                "detail": detail,
             },
         )
 

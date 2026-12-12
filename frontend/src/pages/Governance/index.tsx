@@ -19,6 +19,8 @@ import {
   governanceApi,
   type GateJobResult,
   type PromoteResponse,
+  type ReleaseBatchDetail,
+  type ReleaseEvalRun,
   type SyncJobResult,
   type SyncToolDetail,
 } from "@/api/governance";
@@ -29,7 +31,7 @@ import { ErrorAlert } from "@/components/ErrorAlert";
 import { ServerFormDialog } from "@/components/ServerFormDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Input, NativeSelect } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EvalSetEditor } from "./EvalSetEditor";
@@ -37,15 +39,46 @@ import { GateDashboard } from "./GateDashboard";
 import { StepBar, type StepId, type StepVisualState } from "./StepBar";
 import { ToolReviewDrawer } from "./ToolReviewDrawer";
 
-const STORAGE_KEYS = {
-  syncJobId: "mcp_gov_sync_job_id",
-  gateJobId: "mcp_gov_gate_job_id",
-  baselineJobId: "mcp_gov_baseline_job_id",
-  candidateVersion: "mcp_gov_candidate_version",
-  evalSetName: "mcp_gov_eval_set_name",
+const ROLE_PRESETS = ["admin", "analyst", "common"] as const;
+
+const BATCH_STATUS_LABELS: Record<string, string> = {
+  syncing: "同步中",
+  no_change: "无变更",
+  staged: "待评测/待发布",
+  published: "已发布",
+  failed: "执行失败",
 };
 
-const ROLE_PRESETS = ["common", "analyst", "admin"] as const;
+function evalRunToGateResult(run: ReleaseEvalRun | null | undefined): GateJobResult | null {
+  if (!run) return null;
+  return {
+    mode: "gate",
+    eval_run_id: run.eval_run_id,
+    release_id: run.release_id,
+    run_kind: run.run_kind,
+    is_release_eligible: run.is_release_eligible,
+    ineligible_reasons: run.gate?.ineligible_reasons,
+    index_version: run.index_version,
+    baseline_version: run.baseline_version,
+    baseline_summary: run.summary?.baseline_summary ?? null,
+    retrieval_config: run.retrieval_config,
+    inherited_case_count: run.summary?.inherited_case_count,
+    added_case_count: run.summary?.added_case_count,
+    added_tools: run.gate?.added_tools ?? [],
+    summary: run.summary ?? {},
+    results: run.results ?? [],
+    extra_capture_summary: run.gate?.extra_capture_summary,
+    gate: run.gate,
+  };
+}
+
+function defaultStepForRelease(rel: ReleaseBatchDetail): StepId {
+  if (rel.status === "published") return 5;
+  if (rel.can_promote) return 5;
+  if (rel.eval_running || rel.latest_eval || rel.interrupted_stage === "eval") return 4;
+  if (rel.status === "staged" && rel.current_candidate_version) return 2;
+  return 1;
+}
 
 const STATUS_LABELS: Record<string, string> = {
   added: "新增",
@@ -73,251 +106,196 @@ const STEP_TITLES: Record<StepId, string> = {
 export function GovernancePage() {
   const qc = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
+  const selectedReleaseId = searchParams.get("release")?.trim() || null;
+
+  const setReleaseParam = useCallback(
+    (rid: string | null) => {
+      const next = new URLSearchParams(searchParams);
+      if (rid) next.set("release", rid);
+      else next.delete("release");
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
 
   const [currentStep, setCurrentStep] = useState<StepId>(1);
-  const [unlockedStep, setUnlockedStep] = useState<StepId>(() =>
-    sessionStorage.getItem(STORAGE_KEYS.gateJobId) ? 4 : 1,
-  );
   const [step2Tab, setStep2Tab] = useState<"review" | "eval">("review");
-
-  const goToStep = useCallback((step: StepId) => {
-    setUnlockedStep((prev) => (step > prev ? step : prev));
-    setCurrentStep(step);
-  }, []);
+  const goToStep = useCallback((step: StepId) => setCurrentStep(step), []);
   const [showSyncOptions, setShowSyncOptions] = useState(false);
 
   const [serverDialogOpen, setServerDialogOpen] = useState(false);
   const [targetServerName, setTargetServerName] = useState<string>("");
-  const [selectedRoles, setSelectedRoles] = useState<string[]>(["common"]);
+  const [selectedRoles, setSelectedRoles] = useState<string[]>(["admin"]);
   const [disableMissing, setDisableMissing] = useState(false);
   const [forceSync, setForceSync] = useState(false);
   const [customEvalSetName, setCustomEvalSetName] = useState("");
 
-  const [syncJobId, setSyncJobId] = useState<string | null>(
-    () => sessionStorage.getItem(STORAGE_KEYS.syncJobId),
-  );
   const [syncRunning, setSyncRunning] = useState(false);
   const [syncEvents, setSyncEvents] = useState<JobSseEvent[]>([]);
-  const [syncResult, setSyncResult] = useState<SyncJobResult | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [conflictJobId, setConflictJobId] = useState<string | null>(null);
-  const [liveTools, setLiveTools] = useState<SyncToolDetail[]>([]);
-  const [activeLlmTool, setActiveLlmTool] = useState<{
-    index: number;
-    total: number;
-    tool_name: string;
-  } | null>(null);
+  const [streamTools, setStreamTools] = useState<SyncToolDetail[]>([]);
+  const [activeLlmTool, setActiveLlmTool] = useState<{ index: number; total: number; tool_name: string } | null>(null);
   const [reviewTool, setReviewTool] = useState<SyncToolDetail | null>(null);
 
-  const [candidateVersion, setCandidateVersion] = useState<string>(
-    () => sessionStorage.getItem(STORAGE_KEYS.candidateVersion) ?? "",
-  );
-  const [selectedEvalSetName, setSelectedEvalSetName] = useState<string>(
-    () => sessionStorage.getItem(STORAGE_KEYS.evalSetName) ?? "",
-  );
+  const [selectedEvalSetName, setSelectedEvalSetName] = useState<string>("");
   const [minCasesPerNewTool, setMinCasesPerNewTool] = useState<number>(2);
   const [maxMrrDrop, setMaxMrrDrop] = useState<number>(0.02);
   const [evalLimit, setEvalLimit] = useState<string>("");
 
-  const [gateJobId, setGateJobId] = useState<string | null>(
-    () => sessionStorage.getItem(STORAGE_KEYS.gateJobId),
-  );
   const [gateRunning, setGateRunning] = useState(false);
   const [gateEvents, setGateEvents] = useState<JobSseEvent[]>([]);
-  const [gateResult, setGateResult] = useState<GateJobResult | null>(null);
   const [gateError, setGateError] = useState<string | null>(null);
-
-  const [baselineJobId, setBaselineJobId] = useState<string | null>(
-    () => sessionStorage.getItem(STORAGE_KEYS.baselineJobId),
-  );
   const [baselineRunning, setBaselineRunning] = useState(false);
-
   const [keepRecentVersions, setKeepRecentVersions] = useState<number>(5);
   const [promoteReceipt, setPromoteReceipt] = useState<PromoteResponse | null>(null);
 
-  const statusQuery = useQuery({
-    queryKey: ["system-status"],
-    queryFn: governanceApi.getSystemStatus,
+  const statusQuery = useQuery({ queryKey: ["system-status"], queryFn: governanceApi.getSystemStatus });
+  const snapshotsQuery = useQuery({ queryKey: ["snapshots"], queryFn: governanceApi.listSnapshots });
+  const baselinesQuery = useQuery({ queryKey: ["baselines"], queryFn: governanceApi.listBaselines });
+  const releasesQuery = useQuery({ queryKey: ["releases"], queryFn: () => governanceApi.listReleases({ limit: 30 }) });
+  const releaseDetailQuery = useQuery({
+    queryKey: ["release", selectedReleaseId],
+    queryFn: () => governanceApi.getRelease(selectedReleaseId!),
+    enabled: Boolean(selectedReleaseId),
   });
-  const snapshotsQuery = useQuery({
-    queryKey: ["snapshots"],
-    queryFn: governanceApi.listSnapshots,
-  });
-  const evalSetsQuery = useQuery({
-    queryKey: ["eval-sets"],
-    queryFn: governanceApi.listEvalSets,
-  });
-  const baselinesQuery = useQuery({
-    queryKey: ["baselines"],
-    queryFn: governanceApi.listBaselines,
-  });
+
+  const releaseDetail = releaseDetailQuery.data ?? null;
+  const activeIndexVersion = statusQuery.data?.active_index_version ?? null;
+  const candidateVersion = releaseDetail?.current_candidate_version ?? "";
+  const syncResult = (releaseDetail?.diff_summary && Object.keys(releaseDetail.diff_summary).length > 0
+    ? (releaseDetail.diff_summary as SyncJobResult)
+    : null);
+  const liveTools = useMemo(
+    () => (syncRunning && streamTools.length > 0 ? streamTools : syncResult?.tool_details ?? streamTools),
+    [syncRunning, streamTools, syncResult],
+  );
+  const gateResult = useMemo(() => evalRunToGateResult(releaseDetail?.latest_eval), [releaseDetail?.latest_eval]);
 
   const activeBaseline = useMemo(() => {
     const list = baselinesQuery.data?.baselines ?? [];
-    const activeVer = baselinesQuery.data?.active_index_version;
-    return list.find((b) => activeVer && b.index_version === activeVer) ?? list[0] ?? null;
-  }, [baselinesQuery.data]);
+    const targetVer = releaseDetail?.base_version || baselinesQuery.data?.active_index_version;
+    return list.find((b) => targetVer && b.index_version === targetVer && b.has_baseline) ?? null;
+  }, [baselinesQuery.data, releaseDetail?.base_version]);
 
-  const activeEvalSet = useMemo(() => {
-    const sets = evalSetsQuery.data?.sets ?? [];
-    return (
-      sets.find((s) => s.candidate_version && s.candidate_version === candidateVersion) ??
-      sets.find((s) => s.name === selectedEvalSetName) ??
-      null
-    );
-  }, [evalSetsQuery.data, candidateVersion, selectedEvalSetName]);
+  // 初次进入且无 ?release / ?server 时自动选中最近一条批次，实现刷新恢复
+  useEffect(() => {
+    if (selectedReleaseId || searchParams.get("server")) return;
+    const latest = releasesQuery.data?.releases?.[0];
+    if (latest) setReleaseParam(latest.release_id);
+  }, [selectedReleaseId, searchParams, releasesQuery.data, setReleaseParam]);
 
+  // 切换或恢复批次时同步目标服务名与默认步骤
+  const hydratedReleaseRef = useRef<string | null>(null);
   useEffect(() => {
-    if (candidateVersion) sessionStorage.setItem(STORAGE_KEYS.candidateVersion, candidateVersion);
-    else sessionStorage.removeItem(STORAGE_KEYS.candidateVersion);
-  }, [candidateVersion]);
-  useEffect(() => {
-    if (selectedEvalSetName) sessionStorage.setItem(STORAGE_KEYS.evalSetName, selectedEvalSetName);
-    else sessionStorage.removeItem(STORAGE_KEYS.evalSetName);
-  }, [selectedEvalSetName]);
-
-  useEffect(() => {
-    const snaps = snapshotsQuery.data?.snapshots ?? [];
-    if (snaps.length > 0 && (!candidateVersion || !snaps.some((s) => s.index_version === candidateVersion))) {
-      setCandidateVersion(snaps.find((s) => !s.is_active)?.index_version ?? "");
+    if (!releaseDetail) return;
+    setTargetServerName(releaseDetail.server_name);
+    if (hydratedReleaseRef.current !== releaseDetail.release_id) {
+      hydratedReleaseRef.current = releaseDetail.release_id;
+      setPromoteReceipt(null);
+      setSyncError(releaseDetail.status === "failed" ? releaseDetail.last_error : null);
+      setGateError(releaseDetail.status === "staged" ? releaseDetail.last_error : null);
+      setCurrentStep(defaultStepForRelease(releaseDetail));
     }
-  }, [snapshotsQuery.data, candidateVersion]);
+  }, [releaseDetail]);
 
   const syncUnsubRef = useRef<(() => void) | null>(null);
   const attachSyncJob = useCallback(
-    (jobId: string, silent = false) => {
+    (jobId: string, relId: string | null, silent = false) => {
       syncUnsubRef.current?.();
-      setSyncJobId(jobId);
-      sessionStorage.setItem(STORAGE_KEYS.syncJobId, jobId);
       setSyncRunning(true);
       setSyncError(null);
       setSyncEvents([]);
-      setLiveTools([]);
+      setStreamTools([]);
       setActiveLlmTool(null);
 
-      governanceApi
-        .getJob<SyncJobResult>(jobId)
-        .then((job) => {
-          if (job.status === "completed" && job.result) {
-            setSyncResult(job.result);
-            setLiveTools(job.result.tool_details ?? []);
-            if (job.result.candidate_version) setCandidateVersion(job.result.candidate_version);
-            if (job.result.eval_set_name) setSelectedEvalSetName(job.result.eval_set_name);
-            setUnlockedStep((prev) => (prev < 2 ? 2 : prev));
-          }
-          syncUnsubRef.current = subscribeJobEvents(jobId, {
-            afterSeq: 0,
-            onEvent: (ev) => {
-              setSyncEvents((prev) =>
-                prev.some((x) => x.seq === ev.seq) ? prev : [...prev, ev],
-              );
-              if (ev.event === "tool_llm_start") {
-                setActiveLlmTool({
-                  index: Number(ev.payload.index ?? 0),
-                  total: Number(ev.payload.total ?? 0),
-                  tool_name: String(ev.payload.tool_name ?? ""),
-                });
-              } else if (ev.event === "tool_processed") {
-                const detail = ev.payload.detail as SyncToolDetail | undefined;
-                if (detail) {
-                  setLiveTools((prev) => {
-                    const idx = prev.findIndex((t) => t.tool_name === detail.tool_name);
-                    if (idx >= 0) {
-                      const next = [...prev];
-                      next[idx] = detail;
-                      return next;
-                    }
-                    return [...prev, detail];
-                  });
+      syncUnsubRef.current = subscribeJobEvents(jobId, {
+        afterSeq: 0,
+        onEvent: (ev) => {
+          setSyncEvents((prev) => (prev.some((x) => x.seq === ev.seq) ? prev : [...prev, ev]));
+          if (ev.event === "tool_llm_start") {
+            setActiveLlmTool({
+              index: Number(ev.payload.index ?? 0),
+              total: Number(ev.payload.total ?? 0),
+              tool_name: String(ev.payload.tool_name ?? ""),
+            });
+          } else if (ev.event === "tool_processed") {
+            const detail = ev.payload.detail as SyncToolDetail | undefined;
+            if (detail) {
+              setStreamTools((prev) => {
+                const idx = prev.findIndex((t) => t.tool_name === detail.tool_name);
+                if (idx >= 0) {
+                  const next = [...prev];
+                  next[idx] = detail;
+                  return next;
                 }
-                setActiveLlmTool(null);
-              }
-            },
-            onComplete: (payload) => {
-              const res = payload as unknown as SyncJobResult;
-              setSyncRunning(false);
-              setActiveLlmTool(null);
-              setSyncResult(res);
-              setUnlockedStep((prev) => (prev < 2 ? 2 : prev));
-              if (res.tool_details) setLiveTools(res.tool_details);
-              if (res.candidate_version) setCandidateVersion(res.candidate_version);
-              if (res.eval_set_name) setSelectedEvalSetName(res.eval_set_name);
-              qc.invalidateQueries({ queryKey: ["snapshots"] });
-              qc.invalidateQueries({ queryKey: ["eval-sets"] });
-              qc.invalidateQueries({ queryKey: ["jobs"] });
-              qc.invalidateQueries({ queryKey: ["tools"] });
-              if (!silent) {
-                toast.success(
-                  res.candidate_version
-                    ? `同步完成：${res.candidate_version}`
-                    : `同步完成：无工具变更`,
-                );
-              }
-            },
-            onJobError: (err) => {
-              setSyncRunning(false);
-              setActiveLlmTool(null);
-              const msg = `${err.error_type ?? "Error"}: ${err.message ?? "同步失败"}`;
-              setSyncError(msg);
-              if (!silent) toast.error(msg);
-            },
-          });
-        })
-        .catch(() => {
-          sessionStorage.removeItem(STORAGE_KEYS.syncJobId);
-          setSyncJobId(null);
+                return [...prev, detail];
+              });
+            }
+            setActiveLlmTool(null);
+          }
+        },
+        onComplete: (payload) => {
+          const res = payload as unknown as SyncJobResult;
           setSyncRunning(false);
-        });
+          setActiveLlmTool(null);
+          const effRid = res.release_id ?? relId;
+          if (effRid) qc.invalidateQueries({ queryKey: ["release", effRid] });
+          qc.invalidateQueries({ queryKey: ["releases"] });
+          qc.invalidateQueries({ queryKey: ["snapshots"] });
+          qc.invalidateQueries({ queryKey: ["tools"] });
+          if (!silent) {
+            toast.success(res.candidate_version ? `同步完成：${res.candidate_version}` : "同步完成：无工具变更");
+          }
+        },
+        onJobError: (err) => {
+          setSyncRunning(false);
+          setActiveLlmTool(null);
+          const msg = `${err.error_type ?? "Error"}: ${err.message ?? "同步失败"}`;
+          setSyncError(msg);
+          if (relId) qc.invalidateQueries({ queryKey: ["release", relId] });
+          qc.invalidateQueries({ queryKey: ["releases"] });
+          if (!silent) toast.error(msg);
+        },
+      });
     },
     [qc],
   );
 
   const gateUnsubRef = useRef<(() => void) | null>(null);
   const attachGateJob = useCallback(
-    (jobId: string, silent = false) => {
+    (jobId: string, relId: string | null, silent = false) => {
       gateUnsubRef.current?.();
-      setGateJobId(jobId);
-      sessionStorage.setItem(STORAGE_KEYS.gateJobId, jobId);
       setGateRunning(true);
       setGateError(null);
       setGateEvents([]);
 
-      governanceApi
-        .getJob<GateJobResult>(jobId)
-        .then((job) => {
-          if (job.status === "completed" && job.result) {
-            setGateResult(job.result);
-          }
-          gateUnsubRef.current = subscribeJobEvents(jobId, {
-            afterSeq: 0,
-            onEvent: (ev) => {
-              setGateEvents((prev) =>
-                prev.some((x) => x.seq === ev.seq) ? prev : [...prev, ev],
-              );
-            },
-            onComplete: (payload) => {
-              const res = payload as unknown as GateJobResult;
-              setGateRunning(false);
-              setGateResult(res);
-              qc.invalidateQueries({ queryKey: ["jobs"] });
-              if (!silent) {
-                if (res.gate?.passed) toast.success(`评测通过：${res.index_version}`);
-                else toast.error(`评测未通过：${res.index_version}`);
-              }
-            },
-            onJobError: (err) => {
-              setGateRunning(false);
-              const msg = `${err.error_type ?? "Error"}: ${err.message ?? "评测失败"}`;
-              setGateError(msg);
-              if (!silent) toast.error(msg);
-            },
-          });
-        })
-        .catch(() => {
-          sessionStorage.removeItem(STORAGE_KEYS.gateJobId);
-          setGateJobId(null);
+      gateUnsubRef.current = subscribeJobEvents(jobId, {
+        afterSeq: 0,
+        onEvent: (ev) => {
+          setGateEvents((prev) => (prev.some((x) => x.seq === ev.seq) ? prev : [...prev, ev]));
+        },
+        onComplete: (payload) => {
+          const res = payload as unknown as GateJobResult;
           setGateRunning(false);
-        });
+          const effRid = res.release_id ?? relId;
+          if (effRid) qc.invalidateQueries({ queryKey: ["release", effRid] });
+          qc.invalidateQueries({ queryKey: ["releases"] });
+          if (!silent) {
+            if (res.gate?.passed && res.is_release_eligible) toast.success(`正式评测通过：${res.index_version}`);
+            else if (res.gate?.passed) toast.warning(`调试评测通过（不可发布）：${res.index_version}`);
+            else toast.error(`评测阻断 (BLOCK)：${res.index_version}`);
+          }
+        },
+        onJobError: (err) => {
+          setGateRunning(false);
+          const msg = `${err.error_type ?? "Error"}: ${err.message ?? "评测失败"}`;
+          setGateError(msg);
+          if (relId) qc.invalidateQueries({ queryKey: ["release", relId] });
+          qc.invalidateQueries({ queryKey: ["releases"] });
+          if (!silent) toast.error(msg);
+        },
+      });
     },
     [qc],
   );
@@ -326,52 +304,44 @@ export function GovernancePage() {
   const attachBaselineJob = useCallback(
     (jobId: string) => {
       baseUnsubRef.current?.();
-      setBaselineJobId(jobId);
-      sessionStorage.setItem(STORAGE_KEYS.baselineJobId, jobId);
       setBaselineRunning(true);
-
-      governanceApi
-        .getJob(jobId)
-        .then(() => {
-          baseUnsubRef.current = subscribeJobEvents(jobId, {
-            afterSeq: 0,
-            onEvent: () => {},
-            onComplete: () => {
-              setBaselineRunning(false);
-              sessionStorage.removeItem(STORAGE_KEYS.baselineJobId);
-              qc.invalidateQueries({ queryKey: ["baselines"] });
-              qc.invalidateQueries({ queryKey: ["jobs"] });
-              toast.success("基线已更新");
-            },
-            onJobError: (err) => {
-              setBaselineRunning(false);
-              sessionStorage.removeItem(STORAGE_KEYS.baselineJobId);
-              toast.error(`基线生成失败：${err.message ?? ""}`);
-            },
-          });
-        })
-        .catch(() => {
-          sessionStorage.removeItem(STORAGE_KEYS.baselineJobId);
-          setBaselineJobId(null);
+      baseUnsubRef.current = subscribeJobEvents(jobId, {
+        afterSeq: 0,
+        onEvent: () => {},
+        onComplete: () => {
           setBaselineRunning(false);
-        });
+          qc.invalidateQueries({ queryKey: ["baselines"] });
+          qc.invalidateQueries({ queryKey: ["snapshots"] });
+          if (selectedReleaseId) qc.invalidateQueries({ queryKey: ["release", selectedReleaseId] });
+          toast.success("正式基线已生成并绑定至 PostgreSQL");
+        },
+        onJobError: (err) => {
+          setBaselineRunning(false);
+          toast.error(`基线生成失败：${err.message ?? ""}`);
+        },
+      });
     },
-    [qc],
+    [qc, selectedReleaseId],
   );
 
-  const initializedRef = useRef(false);
+  // 刷新后若后端该批次仍有运行中任务，自动恢复 SSE 订阅
+  const attachedJobsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (initializedRef.current) return;
-    initializedRef.current = true;
-    if (syncJobId) attachSyncJob(syncJobId, true);
-    if (gateJobId) attachGateJob(gateJobId, true);
-    if (baselineJobId) attachBaselineJob(baselineJobId);
-    return () => {
-      syncUnsubRef.current?.();
-      gateUnsubRef.current?.();
-      baseUnsubRef.current?.();
-    };
-  }, [syncJobId, gateJobId, baselineJobId, attachSyncJob, attachGateJob, attachBaselineJob]);
+    if (releaseDetail?.sync_running && releaseDetail.sync_job_id && !attachedJobsRef.current.has(releaseDetail.sync_job_id)) {
+      attachedJobsRef.current.add(releaseDetail.sync_job_id);
+      attachSyncJob(releaseDetail.sync_job_id, releaseDetail.release_id, true);
+    }
+    if (releaseDetail?.eval_running && releaseDetail.eval_job_id && !attachedJobsRef.current.has(releaseDetail.eval_job_id)) {
+      attachedJobsRef.current.add(releaseDetail.eval_job_id);
+      attachGateJob(releaseDetail.eval_job_id, releaseDetail.release_id, true);
+    }
+  }, [releaseDetail, attachSyncJob, attachGateJob]);
+
+  useEffect(() => () => {
+    syncUnsubRef.current?.();
+    gateUnsubRef.current?.();
+    baseUnsubRef.current?.();
+  }, []);
 
   const startSyncMutation = useMutation({
     mutationFn: (serverName?: string) => {
@@ -389,11 +359,13 @@ export function GovernancePage() {
     },
     onSuccess: (job) => {
       setCurrentStep(1);
-      setUnlockedStep(1);
-      setSyncResult(null);
-      setGateResult(null);
       setPromoteReceipt(null);
-      attachSyncJob(job.job_id);
+      if (job.release_id) {
+        hydratedReleaseRef.current = job.release_id;
+        setReleaseParam(job.release_id);
+      }
+      qc.invalidateQueries({ queryKey: ["releases"] });
+      attachSyncJob(job.job_id, job.release_id ?? null);
     },
     onError: (err) => {
       if (err instanceof ApiError && err.status === 409) {
@@ -417,11 +389,10 @@ export function GovernancePage() {
 
   const startGateMutation = useMutation({
     mutationFn: () => {
-      if (!candidateVersion) throw new Error("请先选择候选版本");
+      if (!selectedReleaseId && !candidateVersion) throw new Error("请先同步生成候选版本");
       return governanceApi.startGate({
-        candidate_version: candidateVersion,
-        baseline_path: activeBaseline?.path ?? null,
-        extra_eval_set_name: activeEvalSet?.name ?? null,
+        release_id: selectedReleaseId,
+        candidate_version: candidateVersion || null,
         min_cases_per_new_tool: minCasesPerNewTool,
         max_mrr_drop: maxMrrDrop,
         limit: evalLimit.trim() ? Number(evalLimit) : null,
@@ -431,7 +402,7 @@ export function GovernancePage() {
     onSuccess: (job) => {
       goToStep(4);
       setPromoteReceipt(null);
-      attachGateJob(job.job_id);
+      attachGateJob(job.job_id, job.release_id ?? selectedReleaseId);
     },
     onError: (err) => {
       toast.error(formatApiError(err));
@@ -445,77 +416,57 @@ export function GovernancePage() {
         limit: evalLimit.trim() ? Number(evalLimit) : null,
         concurrency: 4,
       }),
-    onSuccess: (job) => {
-      attachBaselineJob(job.job_id);
-    },
-    onError: (err) => {
-      toast.error(formatApiError(err));
-    },
+    onSuccess: (job) => attachBaselineJob(job.job_id),
+    onError: (err) => toast.error(formatApiError(err)),
   });
 
   const promoteMutation = useMutation({
     mutationFn: () => {
-      if (!candidateVersion) throw new Error("缺少待发布版本");
-      return governanceApi.promote({
-        target_version: candidateVersion,
+      if (!selectedReleaseId) throw new Error("缺少发布批次 release_id");
+      return governanceApi.promoteRelease(selectedReleaseId, {
+        target_version: candidateVersion || null,
+        expected_active_version: activeIndexVersion,
         keep_recent_versions: keepRecentVersions,
       });
     },
     onSuccess: (res) => {
       setPromoteReceipt(res);
+      qc.invalidateQueries({ queryKey: ["release", selectedReleaseId] });
+      qc.invalidateQueries({ queryKey: ["releases"] });
+      qc.invalidateQueries({ queryKey: ["baselines"] });
       qc.invalidateQueries({ queryKey: ["system-status"] });
       qc.invalidateQueries({ queryKey: ["snapshots"] });
       qc.invalidateQueries({ queryKey: ["servers"] });
       qc.invalidateQueries({ queryKey: ["tools"] });
       toast.success(`已上线 ${res.active_index_version}`);
     },
-    onError: (err) => {
-      toast.error(formatApiError(err));
-    },
+    onError: (err) => toast.error(formatApiError(err)),
   });
 
-  const fetchedInfo = useMemo(() => {
-    const ev = syncEvents.find((e) => e.event === "downstream_fetched");
-    return ev?.payload ?? null;
-  }, [syncEvents]);
-
-  const gatePassedForCandidate = Boolean(
-    gateResult?.gate?.passed && gateResult.index_version === candidateVersion,
-  );
+  const fetchedInfo = useMemo(() => syncEvents.find((e) => e.event === "downstream_fetched")?.payload ?? null, [syncEvents]);
+  const hasCandidate = Boolean(releaseDetail?.current_candidate_version);
+  const canPromoteBackend = Boolean(releaseDetail?.can_promote);
+  const isPublished = releaseDetail?.status === "published";
   const gateBlockedForCandidate = Boolean(
     gateResult && !gateResult.gate?.passed && gateResult.index_version === candidateVersion,
   );
 
   const stepStates: Record<StepId, StepVisualState> = {
-    1: syncRunning ? "active" : syncResult ? "done" : "idle",
-    2:
-      unlockedStep < 2
-        ? "locked"
-        : unlockedStep > 2
-          ? "done"
-          : currentStep === 2
-            ? "active"
-            : "idle",
-    3:
-      unlockedStep < 3
-        ? "locked"
-        : unlockedStep > 3
-          ? "done"
-          : currentStep === 3
-            ? "active"
-            : "idle",
+    1: syncRunning ? "active" : releaseDetail && releaseDetail.status !== "syncing" ? "done" : "idle",
+    2: !hasCandidate ? "locked" : currentStep === 2 ? "active" : "done",
+    3: !hasCandidate ? "locked" : currentStep === 3 ? "active" : "done",
     4: gateRunning
       ? "active"
-      : gatePassedForCandidate
+      : canPromoteBackend || isPublished
         ? "done"
-        : gateBlockedForCandidate
+        : gateBlockedForCandidate || releaseDetail?.interrupted_stage === "eval"
           ? "blocked"
-          : unlockedStep >= 4 || (!syncRunning && !syncResult && Boolean(candidateVersion))
+          : hasCandidate
             ? "idle"
             : "locked",
-    5: promoteReceipt
+    5: isPublished || promoteReceipt
       ? "done"
-      : gatePassedForCandidate
+      : canPromoteBackend
         ? currentStep === 5
           ? "active"
           : "idle"
@@ -541,15 +492,52 @@ export function GovernancePage() {
     URL.revokeObjectURL(url);
   };
 
-  const activeIndexVersion = statusQuery.data?.active_index_version ?? null;
-
   return (
     <div className="space-y-6">
-      {/* 标题行 + 单一顶部操作组（无重复按钮） */}
+      {/* 标题行 + 批次选择器 + 单一顶部操作组 */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-[24px] font-semibold tracking-tight text-[#1F1E1C]">
-          {STEP_TITLES[currentStep]}
-        </h1>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-[24px] font-semibold tracking-tight text-[#1F1E1C]">
+            {STEP_TITLES[currentStep]}
+          </h1>
+          {(releasesQuery.data?.releases?.length ?? 0) > 0 && (
+            <NativeSelect
+              value={selectedReleaseId ?? ""}
+              onChange={(e) => {
+                const rid = e.target.value || null;
+                hydratedReleaseRef.current = null;
+                setReleaseParam(rid);
+              }}
+              className="h-8 max-w-xs font-mono text-xs"
+            >
+              {(releasesQuery.data?.releases ?? []).map((r) => (
+                <option key={r.release_id} value={r.release_id}>
+                  {r.release_id} · {r.server_name} ({BATCH_STATUS_LABELS[r.status] ?? r.status}
+                  {r.can_promote ? "/可发布" : r.is_baseline_stale ? "/基线过期" : ""})
+                </option>
+              ))}
+            </NativeSelect>
+          )}
+          {releaseDetail && (
+            <Badge
+              variant={
+                isPublished || canPromoteBackend
+                  ? "success"
+                  : releaseDetail.is_baseline_stale || releaseDetail.interrupted_stage || releaseDetail.status === "failed"
+                    ? "danger"
+                    : "neutral"
+              }
+            >
+              {releaseDetail.interrupted_stage
+                ? `${releaseDetail.interrupted_stage === "sync" ? "同步" : "评测"}已中断`
+                : releaseDetail.is_baseline_stale
+                  ? "基线已过期"
+                  : canPromoteBackend
+                    ? "门禁通过·可发布"
+                    : BATCH_STATUS_LABELS[releaseDetail.status] ?? releaseDetail.status}
+            </Badge>
+          )}
+        </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {currentStep === 1 && (
@@ -576,7 +564,7 @@ export function GovernancePage() {
                 <Plus className="h-3.5 w-3.5" />
                 注册并拉取
               </Button>
-              {syncResult && !syncRunning && (
+              {hasCandidate && !syncRunning && (
                 <Button type="button" size="sm" onClick={() => goToStep(2)}>
                   下一步：描述整理
                   <ArrowRight className="h-3.5 w-3.5" />
@@ -641,6 +629,20 @@ export function GovernancePage() {
           )}
         </div>
       </div>
+
+      {/* 批次异常 / 中断 / 基线过期提示 */}
+      {releaseDetail?.interrupted_stage && (
+        <div className="rounded-xl bg-[#FBF0EE] px-4 py-2.5 text-xs text-[#9E2A21]">
+          批次 <code className="font-mono">{releaseDetail.release_id}</code> 的
+          {releaseDetail.interrupted_stage === "sync" ? "同步" : "发布前评测"}任务因进程中断未完成，不可视作通过，请重新执行。
+        </div>
+      )}
+      {releaseDetail?.is_baseline_stale && (
+        <div className="rounded-xl bg-[#FEF6EA] px-4 py-2.5 text-xs text-[#94540F]">
+          批次基线已过期：本批次基于 <code className="font-mono">{releaseDetail.base_version}</code>，线上正式版本已推进为{" "}
+          <code className="font-mono">{activeIndexVersion}</code>，禁止旧候选覆盖，请重新拉取构建。
+        </div>
+      )}
 
       {/* 无边框 5 步条，仅底部分割线 */}
       <div className="border-b border-[#EFECE5] pb-4">
@@ -729,7 +731,7 @@ export function GovernancePage() {
                   size="xs"
                   variant="outline"
                   onClick={() => {
-                    attachSyncJob(conflictJobId);
+                    attachSyncJob(conflictJobId, selectedReleaseId);
                     setConflictJobId(null);
                   }}
                 >
@@ -939,6 +941,9 @@ export function GovernancePage() {
             )
           ) : (
             <EvalSetEditor
+              releaseId={selectedReleaseId}
+              releaseCases={releaseDetail?.eval_cases ?? []}
+              readOnly={isPublished}
               selectedSetName={selectedEvalSetName}
               onSelectSetName={setSelectedEvalSetName}
               defaultServerName={syncResult?.server_name ?? targetServerName}
@@ -954,21 +959,26 @@ export function GovernancePage() {
         <div className="space-y-6">
           <div className="grid grid-cols-2 gap-y-5 border-b border-[#EFECE5] pb-6 lg:grid-cols-4 lg:divide-x lg:divide-[#EFECE5]">
             <div className="pr-5">
-              <div className="text-xs text-[#6A665E]">候选版本</div>
+              <div className="text-xs text-[#6A665E]">批次 / 候选版本</div>
               <div className="mt-1.5 font-mono text-sm font-semibold text-[#9E4420] break-all">
-                {syncResult?.candidate_version || candidateVersion || "无变更"}
+                {candidateVersion || "无变更"}
               </div>
+              {releaseDetail && (
+                <div className="mt-1 font-mono text-[11px] text-[#8A8479]">
+                  {releaseDetail.release_id} · 基线 {releaseDetail.base_version}
+                </div>
+              )}
             </div>
             <div className="lg:px-6">
-              <div className="text-xs text-[#6A665E]">新算 / 复用 / 跳过</div>
+              <div className="text-xs text-[#6A665E]">新算 / 复用向量（总复用）</div>
               <div className="mt-1.5 font-mono text-2xl font-semibold text-[#1F1E1C]">
                 {syncResult
-                  ? `${syncResult.synced_embedded} / ${syncResult.reused_embeddings} / ${syncResult.unchanged_skipped}`
+                  ? `${syncResult.synced_embedded} / ${syncResult.vectors_reused_total ?? syncResult.reused_embeddings + syncResult.unchanged_skipped}`
                   : "—"}
               </div>
               {syncResult && (
                 <div className="mt-1 text-xs text-[#8A8479]">
-                  {formatMs(syncResult.embed_ms)}
+                  正式 {syncResult.formal_tool_count ?? "—"} → 候选 {syncResult.candidate_tool_count ?? "—"} · {formatMs(syncResult.embed_ms)}
                 </div>
               )}
             </div>
@@ -979,11 +989,16 @@ export function GovernancePage() {
                   ? `${syncResult.added_tools.length} / ${syncResult.updated_tools.length} / ${syncResult.schema_bumped_tools.length}`
                   : "—"}
               </div>
+              {syncResult && (
+                <div className="mt-1 text-xs text-[#8A8479]">
+                  重写 {syncResult.rewritten_offline} · 仅分类 {syncResult.classified_offline} · 未变 {syncResult.unchanged_skipped}
+                </div>
+              )}
             </div>
             <div className="lg:pl-6">
-              <div className="text-xs text-[#6A665E]">候选测试题</div>
+              <div className="text-xs text-[#6A665E]">本批新增测试题</div>
               <div className="mt-1.5 font-mono text-2xl font-semibold text-[#1F1E1C]">
-                {syncResult ? `${syncResult.generated_eval_cases.length} 条` : "—"}
+                {releaseDetail ? `${releaseDetail.eval_cases_count} 条` : "—"}
               </div>
             </div>
           </div>
@@ -991,11 +1006,11 @@ export function GovernancePage() {
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-[#F5FBF7] px-5 py-3.5 text-xs text-[#1E5635]">
             <div className="flex flex-wrap items-center gap-4">
               <span>
-                线上版本：<code className="font-mono font-semibold">{syncResult?.isolation_check?.active_index_version_unchanged ?? activeIndexVersion ?? "—"}</code>
+                线上正式版本：<code className="font-mono font-semibold">{activeIndexVersion ?? "—"}</code>
               </span>
               <span>·</span>
               <span>
-                隔离态新工具：{syncResult?.isolation_check?.isolated_new_tools_count ?? 0} 个（未启用）
+                隔离态新工具：{syncResult?.isolation_check?.isolated_new_tools_count ?? 0} 个（未发布、不可检索或调用）
               </span>
             </div>
             <Button
@@ -1019,12 +1034,15 @@ export function GovernancePage() {
       {/* ==================== 步骤 ④ 发布前评测 ==================== */}
       {currentStep === 4 && (
         <GateDashboard
+          release={releaseDetail}
           activeIndexVersion={activeIndexVersion}
           candidateVersion={candidateVersion}
-          onCandidateVersionChange={setCandidateVersion}
+          onCandidateVersionChange={() => {
+            if (selectedReleaseId) qc.invalidateQueries({ queryKey: ["release", selectedReleaseId] });
+          }}
           snapshots={snapshotsQuery.data?.snapshots ?? []}
           activeBaseline={activeBaseline}
-          activeEvalSet={activeEvalSet}
+          activeEvalSet={null}
           minCasesPerNewTool={minCasesPerNewTool}
           onMinCasesChange={setMinCasesPerNewTool}
           maxMrrDrop={maxMrrDrop}
@@ -1047,14 +1065,14 @@ export function GovernancePage() {
             <div className="flex flex-wrap items-center gap-2.5 text-sm">
               <span className="text-[#6A665E]">切换版本</span>
               <code className="rounded bg-[#F5F2EC] px-2 py-0.5 font-mono text-xs">
-                {activeIndexVersion ?? "—"}
+                {releaseDetail?.base_version ?? activeIndexVersion ?? "—"}
               </code>
               <span className="text-[#9A948A]">→</span>
               <code className="rounded bg-[#FCF4EF] px-2 py-0.5 font-mono text-xs font-semibold text-[#9E4420]">
                 {candidateVersion || "—"}
               </code>
-              <Badge variant={gatePassedForCandidate ? "success" : "danger"}>
-                {gatePassedForCandidate ? "评测已通过" : "评测未通过"}
+              <Badge variant={isPublished || canPromoteBackend ? "success" : "danger"}>
+                {isPublished ? "已正式发布" : canPromoteBackend ? "后端资格复核通过" : "未满足发布资格"}
               </Badge>
             </div>
 
@@ -1074,7 +1092,7 @@ export function GovernancePage() {
               <Button
                 type="button"
                 variant="accent"
-                disabled={!gatePassedForCandidate || promoteMutation.isPending}
+                disabled={!canPromoteBackend || isPublished || promoteMutation.isPending}
                 onClick={() => promoteMutation.mutate()}
               >
                 {promoteMutation.isPending ? (
@@ -1082,7 +1100,12 @@ export function GovernancePage() {
                     <Loader2 className="h-4 w-4 animate-spin" />
                     发布中...
                   </>
-                ) : gatePassedForCandidate ? (
+                ) : isPublished ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4" />
+                    已发布
+                  </>
+                ) : canPromoteBackend ? (
                   <>
                     <Rocket className="h-4 w-4" />
                     确认发布上线
@@ -1097,9 +1120,9 @@ export function GovernancePage() {
             </div>
           </div>
 
-          {!gatePassedForCandidate && (
+          {!isPublished && !canPromoteBackend && (
             <div className="flex items-center justify-between rounded-xl bg-[#FBF0EE] px-4 py-3 text-xs text-[#9E2A21]">
-              <span>需先通过发布前评测后再执行上线。</span>
+              <span>{(releaseDetail?.block_reasons ?? []).join("；") || "需先通过发布前全量评测后再执行上线。"}</span>
               <Button type="button" variant="outline" size="xs" onClick={() => goToStep(4)}>
                 返回发布前评测
               </Button>

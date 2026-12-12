@@ -37,6 +37,7 @@ class GovernanceJob:
     error: dict[str, str] | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
     exclusive_key: str | None = None
+    release_id: str | None = None
     condition: asyncio.Condition = field(default_factory=asyncio.Condition, repr=False)
     task: asyncio.Task[None] | None = field(default=None, repr=False)
 
@@ -45,6 +46,7 @@ class GovernanceJob:
             "job_id": self.job_id,
             "job_type": self.job_type,
             "target": self.target,
+            "release_id": self.release_id,
             "status": self.status,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -72,6 +74,8 @@ class GovernanceJobManager:
         target: str,
         runner: JobRunnerFn,
         exclusive_key: str | None = None,
+        release_id: str | None = None,
+        job_id: str | None = None,
     ) -> GovernanceJob:
         if exclusive_key and exclusive_key in self._active_keys:
             running_id = self._active_keys[exclusive_key]
@@ -80,15 +84,20 @@ class GovernanceJobManager:
                 raise JobConflictError(f"目标 {target} 已有运行中的任务 ({running_id})", running_id)
             self._active_keys.pop(exclusive_key, None)
 
-        job_id = f"job_{job_type}_{uuid.uuid4().hex[:10]}"
-        job = GovernanceJob(job_id=job_id, job_type=job_type, target=target, exclusive_key=exclusive_key)
-        self._jobs[job_id] = job
+        resolved_job_id = job_id or f"job_{job_type}_{uuid.uuid4().hex[:10]}"
+        job = GovernanceJob(
+            job_id=resolved_job_id, job_type=job_type, target=target, exclusive_key=exclusive_key, release_id=release_id
+        )
+        self._jobs[resolved_job_id] = job
         if exclusive_key:
-            self._active_keys[exclusive_key] = job_id
+            self._active_keys[exclusive_key] = resolved_job_id
 
         self._prune_history()
-        job.task = asyncio.create_task(self._execute(job, runner), name=job_id)
+        job.task = asyncio.create_task(self._execute(job, runner), name=resolved_job_id)
         return job
+
+    def running_job_ids(self) -> set[str]:
+        return {jid for jid, j in self._jobs.items() if j.status == "running"}
 
     def _prune_history(self) -> None:
         if len(self._jobs) <= self._max_history:

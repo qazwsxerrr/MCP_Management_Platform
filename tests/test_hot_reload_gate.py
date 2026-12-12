@@ -24,7 +24,7 @@ from backend.control.evaluation.retrieval import (
 )
 from backend.control.onboarding import bump_schema_version, compute_schema_hash
 from backend.control.registry import toggle_tool_enabled
-from backend.control.release import promote_index_version, rollback_index_version
+from backend.control.release import ReleaseGateBlockedError, promote_index_version, rollback_index_version
 from backend.control.snapshot import stage_description_override
 from backend.control.sync import ToolListChangedHandler, stage_server_sync, watch_mcp_server
 from backend.core.database import (
@@ -41,6 +41,7 @@ from backend.core.settings import get_settings
 from backend.gateway.policy import PolicyEngine
 from backend.gateway.retriever import RequestIdentity, ToolRetriever
 from backend.gateway.service import GatewayService
+from conftest import cleanup_test_release_records, grant_test_release_pass
 
 
 def _free_port() -> int:
@@ -293,6 +294,7 @@ async def test_new_mcp_full_onboarding_pipeline_end_to_end(tmp_path: Path) -> No
     original_active = await get_active_index_version(pool, redis_client)
     original_prev = await get_prev_index_version(pool, redis_client)
     cand_ver: str | None = None
+    release_handles: list[dict[str, str | None]] = []
     try:
         async with pool.connection() as conn:
             await conn.execute(
@@ -345,9 +347,11 @@ async def test_new_mcp_full_onboarding_pipeline_end_to_end(tmp_path: Path) -> No
         )
         assert tool_name not in _recalled_names(shadow_analyst.payload)
 
-        # ④-a 缺冷启动用例 -> 门禁 BLOCK
+        # ④-a 同步默认生成了冷启动用例；显式清空本轮新增用例时 -> 缺冷启动用例门禁 BLOCK
+        assert len(staged.get("generated_eval_cases") or []) >= 2
         block_cold = await run_release_gate(
             index_version=cand_ver,
+            extra_eval_cases=[],
             limit=10,
             output_path=tmp_path / "cold_block.json",
         )
@@ -409,8 +413,14 @@ async def test_new_mcp_full_onboarding_pipeline_end_to_end(tmp_path: Path) -> No
         assert gate_pass["gate"]["decision"] == "PASS", f"期望 PASS，实际原因: {gate_pass['gate']}"
         assert gate_pass["gate"]["new_tool_summary"]["recall_at_k"] == 1.0
         assert gate_pass["summary"]["access_leaks"] == 0
+        assert gate_pass["is_release_eligible"] is False
 
-        # ⑤ 原子放行：线上立即检索到并可真实调用
+        # ⑤ 抽样评测绝不可直接发布；绑定完整正式 PASS 后原子放行，线上立即检索到并可真实调用
+        with pytest.raises(ReleaseGateBlockedError):
+            await promote_index_version(cand_ver, pool=pool, redis_client=redis_client)
+        release_handles.append(
+            await grant_test_release_pass(pool, base_version=original_active, candidate_version=cand_ver, server_name=server_name)
+        )
         promoted = await promote_index_version(cand_ver, pool=pool, redis_client=redis_client)
         assert promoted["active_index_version"] == cand_ver
         assert tool_name in promoted["newly_enabled_tools"]
@@ -450,8 +460,10 @@ async def test_new_mcp_full_onboarding_pipeline_end_to_end(tmp_path: Path) -> No
         await serve_task
         if await get_active_index_version(pool, redis_client) != original_active:
             await rollback_index_version(original_active, pool=pool, redis_client=redis_client)
+        await cleanup_test_release_records(pool, release_handles)
         async with pool.connection() as conn:
             async with conn.transaction():
+                await conn.execute("DELETE FROM release_batch WHERE server_name = %s;", (server_name,))
                 if cand_ver:
                     await conn.execute("DELETE FROM published_index_version WHERE index_version = %s;", (cand_ver,))
                     await conn.execute("DELETE FROM tool_index_snapshot WHERE index_version = %s;", (cand_ver,))
@@ -503,6 +515,7 @@ async def test_re_onboarding_override_protection_schema_bump_rollback_and_toggle
     original_active = await get_active_index_version(pool, redis_client)
     original_prev = await get_prev_index_version(pool, redis_client)
     created_versions: list[str] = []
+    release_handles: list[dict[str, str | None]] = []
     try:
         async with pool.connection() as conn:
             await conn.execute(
@@ -523,6 +536,9 @@ async def test_re_onboarding_override_protection_schema_bump_rollback_and_toggle
         assert ver_a is not None
         assert s1["rewritten_offline"] + s1["classified_offline"] == 1
         created_versions.append(ver_a)
+        release_handles.append(
+            await grant_test_release_pass(pool, base_version=original_active, candidate_version=ver_a, server_name=server_name)
+        )
         await promote_index_version(ver_a, pool=pool, redis_client=redis_client)
         policy_engine.invalidate_local_cache()
 
@@ -547,6 +563,9 @@ async def test_re_onboarding_override_protection_schema_bump_rollback_and_toggle
         )
         ver_b = ovr_res["candidate_version"]
         created_versions.append(ver_b)
+        release_handles.append(
+            await grant_test_release_pass(pool, base_version=ver_a, candidate_version=ver_b, server_name=server_name)
+        )
         await promote_index_version(ver_b, pool=pool, redis_client=redis_client)
 
         # 2. 构造劣质描述影子版本（模拟改坏描述）→ 确认完全不污染线上 ver_b
@@ -606,6 +625,9 @@ async def test_re_onboarding_override_protection_schema_bump_rollback_and_toggle
         assert cand_row["schema_version"] != sv1
 
         # 放行 ver_c：旧 schema_version 调用必须触发 schema_version_mismatch 自愈
+        release_handles.append(
+            await grant_test_release_pass(pool, base_version=ver_b, candidate_version=ver_c, server_name=server_name)
+        )
         await promote_index_version(ver_c, pool=pool, redis_client=redis_client)
         mismatch = await service.handle_call_tool(
             tool_name=tool_name,
@@ -665,8 +687,10 @@ async def test_re_onboarding_override_protection_schema_bump_rollback_and_toggle
         await serve_task
         if await get_active_index_version(pool, redis_client) != original_active:
             await rollback_index_version(original_active, pool=pool, redis_client=redis_client)
+        await cleanup_test_release_records(pool, release_handles)
         async with pool.connection() as conn:
             async with conn.transaction():
+                await conn.execute("DELETE FROM release_batch WHERE server_name = %s;", (server_name,))
                 if created_versions:
                     await conn.execute(
                         "DELETE FROM published_index_version WHERE index_version = ANY(%s::text[]);",
@@ -766,6 +790,7 @@ async def test_watch_mcp_server_detects_dynamic_tool_addition_and_skips_unchange
         await serve_task
         async with pool.connection() as conn:
             async with conn.transaction():
+                await conn.execute("DELETE FROM release_batch WHERE server_name = %s;", (server_name,))
                 if staged_versions:
                     await conn.execute(
                         "DELETE FROM tool_index_snapshot WHERE index_version = ANY(%s::text[]);",

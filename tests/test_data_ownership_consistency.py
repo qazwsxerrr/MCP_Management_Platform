@@ -83,6 +83,7 @@ from backend.gateway.auth import JWT_REVOKED_PREFIX, is_jwt_revoked, revoke_jwt
 from backend.gateway.policy import PolicyEngine
 from backend.gateway.retriever import RequestIdentity
 from backend.gateway.service import GatewayService
+from conftest import cleanup_test_release_records, grant_test_release_pass
 
 
 def _isolated_redis_url(base_url: str, db_index: int = 1) -> str:
@@ -315,6 +316,7 @@ async def test_yaml_never_overwrites_db_on_restart_and_never_modified_by_crud() 
                 "target_roles": ["common", "admin"],
             },
         )
+        h_srv = await grant_test_release_pass(pool, base_version=orig_state.active_index_version, candidate_version=cand_ver, server_name=temp_srv)
         await promote_index_version(cand_ver, pool=pool, redis_client=redis_client)
         ident = RequestIdentity(user_id="u_common", user_roles=("common",), trace_id=f"tr_p2_srv_{uuid.uuid4().hex[:6]}")
 
@@ -361,6 +363,7 @@ async def test_yaml_never_overwrites_db_on_restart_and_never_modified_by_crud() 
         await serve_task
         if (await read_runtime_state_from_pg(pool)).active_index_version != orig_state.active_index_version:
             await rollback_index_version(orig_state.active_index_version, pool=pool, redis_client=redis_client)
+        await cleanup_test_release_records(pool, [h_srv] if "h_srv" in locals() else [])
         await upsert_server_in_db(pool, orig_mock, redis_client=redis_client)
         async with pool.connection() as conn:
             async with conn.transaction():
@@ -535,6 +538,7 @@ async def test_runtime_config_separation_across_promote_rollback_and_three_tools
         await set_tool_policy(subject_type="role", subject_id="analyst", tool_name=new_tool, effect="deny", pool=pool, redis_client=redis_client)
 
         # 4. 正式发布 cand_ver
+        h_rt = await grant_test_release_pass(pool, base_version=orig_active, candidate_version=cand_ver)
         prom = await promote_index_version(cand_ver, pool=pool, redis_client=redis_client)
         assert prom["active_index_version"] == cand_ver
         assert prom["previous_version"] == orig_active
@@ -651,6 +655,7 @@ async def test_runtime_config_separation_across_promote_rollback_and_three_tools
     finally:
         if (await read_runtime_state_from_pg(pool)).active_index_version != orig_active:
             await rollback_index_version(orig_active, pool=pool, redis_client=redis_client)
+        await cleanup_test_release_records(pool, [h_rt] if "h_rt" in locals() else [])
         # 还原所有既有工具运行配置与策略
         if tool_disable in orig_rows:
             await toggle_tool_enabled(tool_disable, enabled=bool(orig_rows[tool_disable]["is_enabled"]), pool=pool, redis_client=redis_client)
@@ -738,6 +743,7 @@ async def test_formal_commit_concurrency_duplicate_pg_rollback_and_post_commit_r
         async def _boom_check(_conn: Any, _state: Any, _target: str) -> None:
             raise RuntimeError("simulated_pg_tx_failure")
 
+        h_unpub = await grant_test_release_pass(pool, base_version=orig_active, candidate_version=cand_unpub)
         with pytest.raises(RuntimeError, match="simulated_pg_tx_failure"):
             await commit_published_version(
                 action="promote",
@@ -749,6 +755,8 @@ async def test_formal_commit_concurrency_duplicate_pg_rollback_and_post_commit_r
         assert await read_runtime_state_from_pg(pool) == before_fail
 
         # 4. 并发发布冲突：cand_a 与 cand_b 均基于 orig_active 同时提交 -> 严格 1 成功 + 1 ReleaseConflictError
+        h_ca = await grant_test_release_pass(pool, base_version=orig_active, candidate_version=cand_a)
+        h_cb = await grant_test_release_pass(pool, base_version=orig_active, candidate_version=cand_b)
         res_a, res_b = await asyncio.gather(
             promote_index_version(cand_a, pool=pool, redis_client=redis_client),
             promote_index_version(cand_b, pool=pool, redis_client=redis_client),
@@ -795,11 +803,15 @@ async def test_formal_commit_concurrency_duplicate_pg_rollback_and_post_commit_r
                 assert del_active.status_code == 400
                 del_published = await client.delete(f"/api/snapshots/{winner}")
                 assert del_published.status_code == 400
+                # 活跃发布批次引用的候选快照先受保护 (400)，释放批次引用后方可正常删除 (200)
+                assert (await client.delete(f"/api/snapshots/{cand_unpub}")).status_code == 400
+                await cleanup_test_release_records(pool, [h_unpub])
                 del_unpub = await client.delete(f"/api/snapshots/{cand_unpub}")
                 assert del_unpub.status_code == 200 and del_unpub.json()["deleted"] is True
     finally:
         if (await read_runtime_state_from_pg(pool)).active_index_version != orig_active:
             await rollback_index_version(orig_active, pool=pool, redis_client=redis_client)
+        await cleanup_test_release_records(pool, [h for n in ("h_unpub", "h_ca", "h_cb") if (h := locals().get(n))])
         async with pool.connection() as conn:
             async with conn.transaction():
                 await conn.execute(
@@ -888,6 +900,7 @@ async def test_retired_tool_never_resurrects_and_rollback_preserves_manual_disab
             active_rows=active_rows,
             embedding_model=emb_model,
         )
+        h_v2 = await grant_test_release_pass(pool, base_version=orig_active, candidate_version=v2_ver)
         res_v2 = await promote_index_version(v2_ver, pool=pool, redis_client=redis_client)
         assert res_v2["promoted_tools"] == orig_pub_count - 1
         assert target_tool in res_v2["removed_tools"]
@@ -922,6 +935,7 @@ async def test_retired_tool_never_resurrects_and_rollback_preserves_manual_disab
             candidate_version=v3_ver,
             override_existing=(other_tool, "V3 修改其他工具描述，不应复活 V2 已下架工具"),
         )
+        h_v3 = await grant_test_release_pass(pool, base_version=v2_ver, candidate_version=v3_ver)
         res_v3 = await promote_index_version(v3_ver, pool=pool, redis_client=redis_client)
         assert res_v3["promoted_tools"] == orig_pub_count - 1
         assert target_tool not in res_v3["newly_enabled_tools"]
@@ -1045,6 +1059,7 @@ async def test_retired_tool_never_resurrects_and_rollback_preserves_manual_disab
                 params = build_snapshot_params(v_with_tmp, tmp_rec, emb_model, base_index_version=orig_active)
                 await conn.execute(SNAP_INSERT_SQL, params)
                 await conn.execute(ISOLATED_REG_UPSERT_SQL, params)
+        h_tmp1 = await grant_test_release_pass(pool, base_version=orig_active, candidate_version=v_with_tmp, server_name=temp_srv)
         await promote_index_version(v_with_tmp, pool=pool, redis_client=redis_client)
 
         # 下游移除该工具 -> stage_server_sync(disable_missing=True) -> 发布下架版
@@ -1070,6 +1085,7 @@ async def test_retired_tool_never_resurrects_and_rollback_preserves_manual_disab
             created_versions.append(sync_rm["candidate_version"])
         assert sync_rm["candidate_version"] is not None
         assert temp_tool in sync_rm["disabled_missing_tools"]
+        h_tmp2 = await grant_test_release_pass(pool, base_version=v_with_tmp, candidate_version=sync_rm["candidate_version"], server_name=temp_srv)
         await promote_index_version(sync_rm["candidate_version"], pool=pool, redis_client=redis_client)
 
         # 下游重新提供原工具 -> stage_server_sync 必须识别为重新纳入（不跳过、复用已有向量），走候选发布恢复
@@ -1096,6 +1112,7 @@ async def test_retired_tool_never_resurrects_and_rollback_preserves_manual_disab
         assert temp_tool in sync_back["added_tools"]
         assert sync_back["rewritten_offline"] == 0 and sync_back["classified_offline"] == 0
         assert sync_back["synced_embedded"] == 0 and sync_back["reused_embeddings"] == 1
+        h_tmp3 = await grant_test_release_pass(pool, base_version=sync_rm["candidate_version"], candidate_version=sync_back["candidate_version"], server_name=temp_srv)
         res_back = await promote_index_version(sync_back["candidate_version"], pool=pool, redis_client=redis_client)
         assert temp_tool in res_back["newly_enabled_tools"]
     finally:
@@ -1105,6 +1122,7 @@ async def test_retired_tool_never_resurrects_and_rollback_preserves_manual_disab
             await serve_task
         if (await read_runtime_state_from_pg(pool)).active_index_version != orig_active:
             await rollback_index_version(orig_active, pool=pool, redis_client=redis_client)
+        await cleanup_test_release_records(pool, [h for n in ("h_v2", "h_v3", "h_tmp1", "h_tmp2", "h_tmp3") if (h := locals().get(n))])
         if orig_target_enabled is not None:
             await toggle_tool_enabled(target_tool, enabled=orig_target_enabled, pool=pool, redis_client=redis_client)
         async with pool.connection() as conn:
@@ -1427,6 +1445,7 @@ async def test_prune_old_snapshots_serialized_with_concurrent_promote() -> None:
             await lock_acquired.wait()
             return await prune_old_snapshots(pool, protected=[], keep_recent=1)
 
+        h_p1 = await grant_test_release_pass(pool, base_version=orig_active, candidate_version=cand_old_pub)
         prune_task = asyncio.create_task(_run_concurrent_prune())
         prom_res = await commit_published_version(
             action="promote",
@@ -1476,6 +1495,7 @@ async def test_prune_old_snapshots_serialized_with_concurrent_promote() -> None:
                     (cand_race,),
                 )
 
+        h_p2 = await grant_test_release_pass(pool, base_version=orig_active, candidate_version=cand_race)
         race_prune, race_prom = await asyncio.gather(
             prune_old_snapshots(pool, protected=[], keep_recent=1),
             promote_index_version(cand_race, keep_recent_versions=None, pool=pool, redis_client=redis_client),
@@ -1506,6 +1526,7 @@ async def test_prune_old_snapshots_serialized_with_concurrent_promote() -> None:
     finally:
         if (await read_runtime_state_from_pg(pool)).active_index_version != orig_active:
             await rollback_index_version(orig_active, pool=pool, redis_client=redis_client)
+        await cleanup_test_release_records(pool, [h for n in ("h_p1", "h_p2") if (h := locals().get(n))])
         async with pool.connection() as conn:
             async with conn.transaction():
                 await conn.execute(

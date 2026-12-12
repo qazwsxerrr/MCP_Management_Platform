@@ -34,10 +34,26 @@ from backend.agent.graph import AGENT_SYSTEM_PROMPT, run_agent_turn
 from backend.control.evaluation.gate import (
     BASELINES_DIR,
     DEFAULT_BASELINE_PATH,
+    STANDARD_MAX_MRR_DROP,
+    STANDARD_MIN_CASES_PER_NEW_TOOL,
     _avg,
     _percentile,
     evaluate_gate_decision,
     summarize,
+)
+from backend.control.release import ReleaseConflictError
+from backend.control.release_store import (
+    build_retrieval_config_snapshot,
+    compute_eval_cases_hash,
+    fail_release_stage,
+    find_release_by_candidate,
+    generate_eval_run_id,
+    get_formal_baseline,
+    merge_eval_cases,
+    normalize_eval_case,
+    save_eval_run,
+    set_release_eval_job,
+    update_release_eval_cases,
 )
 from backend.core.database import (
     create_embeddings,
@@ -46,6 +62,7 @@ from backend.core.database import (
     create_reranker,
     ensure_selector_event_loop_on_windows,
     get_active_index_version,
+    read_runtime_state_from_pg,
 )
 from backend.core.logging import setup_logging
 from backend.core.server_registry import load_mcp_servers_config
@@ -823,6 +840,7 @@ async def run_replay_evaluation(
     *,
     snapshot_path: Path = SNAPSHOT_PATH,
     index_version: str | None = None,
+    base_cases_override: Sequence[Mapping[str, Any]] | None = None,
     extra_snapshot_cases: Sequence[Mapping[str, Any]] | None = None,
     limit: int | None = None,
     concurrency: int = 4,
@@ -831,14 +849,19 @@ async def run_replay_evaluation(
     output_path: Path = REPLAY_REPORT_PATH,
     on_event: Callable[[dict[str, Any]], Any | Awaitable[Any]] | None = None,
 ) -> dict[str, Any]:
-    """复用冻结的真实 search_tools 入参快照直连真实 ToolRetriever 回放评测（支持指定影子 index_version，强制 use_cache=False）。"""
-    if not snapshot_path.exists():
-        raise FileNotFoundError(f"未找到入参快照: {snapshot_path}，请先运行 --mode online 生成快照。")
-
+    """复用冻结的真实 search_tools 入参直连真实 ToolRetriever 回放评测（支持指定候选 index_version，强制 use_cache=False）。"""
     settings = get_settings()
     setup_logging(settings.log_level)
-    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
-    base_cases = _select_cases(snapshot["cases"], kinds=kinds, limit=limit)
+    if base_cases_override is not None:
+        snapshot_meta: dict[str, Any] = {"llm_model": "pg_inherited", "dataset_version": "inherited"}
+        raw_base_cases = [dict(c) for c in base_cases_override]
+    else:
+        if not snapshot_path.exists():
+            raise FileNotFoundError(f"未找到入参快照: {snapshot_path}，请先运行 --mode online 生成快照。")
+        snapshot_meta = json.loads(snapshot_path.read_text(encoding="utf-8"))
+        raw_base_cases = list(snapshot_meta["cases"])
+
+    base_cases = _select_cases(raw_base_cases, kinds=kinds, limit=limit)
     seen_ids = {str(c["id"]) for c in base_cases}
     extra_selected = [
         dict(c)
@@ -850,6 +873,7 @@ async def run_replay_evaluation(
     base_policy = load_mcp_servers_config().gateway
     clean_overrides = {k: v for k, v in (policy_overrides or {}).items() if v is not None}
     override_policy = base_policy.model_copy(update=clean_overrides) if clean_overrides else None
+    retrieval_config = build_retrieval_config_snapshot(settings, policy_overrides=clean_overrides)
 
     pool = await create_pg_pool(settings)
     redis_client = await create_redis_client(settings)
@@ -885,7 +909,7 @@ async def run_replay_evaluation(
             if case.get("skipped_llm_search"):
                 row_out = {
                     "id": case["id"], "kind": case["kind"], "query": case["query"], "trace_id": trace_id,
-                    "error": None, "search_calls": [], "recalled_tools": [], "called_tools": [],
+                    "error": None, "skipped_llm_search": True, "search_calls": [], "recalled_tools": [], "called_tools": [],
                     "expected_tools": case["expected_tools"], "rank": None, "hit": False, "call_hit": False,
                     "reciprocal_rank": 0.0, "empty_recall": True, "leaked_tools": [], "ttft_ms": None,
                     "total_ms": 0.0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "models": [],
@@ -958,7 +982,7 @@ async def run_replay_evaluation(
     }
     summary = summarize(results)
     ver_tag = f"shadow={resolved_ver}" if index_version else f"active={resolved_ver}"
-    header = f"- 索引版本: {ver_tag} | 快照来源: model={snapshot.get('llm_model')} | dataset={snapshot.get('dataset_version')}"
+    header = f"- 索引版本: {ver_tag} | 快照来源: model={snapshot_meta.get('llm_model')} | dataset={snapshot_meta.get('dataset_version')}"
     if clean_overrides:
         header += f"\n- 策略覆盖: {clean_overrides}"
     _print_report(summary, gateway_timings, results, mode="replay", extra_header=header)
@@ -968,23 +992,29 @@ async def run_replay_evaluation(
         "index_version": resolved_ver,
         "shadow_mode": bool(index_version),
         "snapshot_path": str(snapshot_path),
-        "snapshot_llm_model": snapshot.get("llm_model"),
-        "dataset_version": snapshot.get("dataset_version"),
+        "snapshot_llm_model": snapshot_meta.get("llm_model"),
+        "dataset_version": snapshot_meta.get("dataset_version"),
         "policy_overrides": clean_overrides,
+        "retrieval_config": retrieval_config,
+        "executed_cases": selected,
         "summary": summary,
         "gateway_timings": gateway_timings,
         "results": results,
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    output_path.write_text(
+        json.dumps({k: v for k, v in report.items() if k != "executed_cases"}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
     print(f"\n[OK] 回放评测报告已保存至 {output_path}")
     return report
 
 
-async def _fetch_added_tools_for_snapshot(index_version: str) -> list[str]:
-    pool = await create_pg_pool()
+async def _fetch_added_tools_for_snapshot(index_version: str, *, pool: Any = None) -> list[str]:
+    own_pool = pool is None
+    eff_pool = pool or await create_pg_pool()
     try:
-        async with pool.connection() as conn:
+        async with eff_pool.connection() as conn:
             rows = await (
                 await conn.execute(
                     """
@@ -998,15 +1028,84 @@ async def _fetch_added_tools_for_snapshot(index_version: str) -> list[str]:
             ).fetchall()
         return [str(r["tool_name"]) for r in rows]
     finally:
-        await pool.close()
+        if own_pool:
+            await eff_pool.close()
+
+
+async def run_formal_baseline_eval(
+    *,
+    snapshot_path: Path = SNAPSHOT_PATH,
+    save_baseline_path: Path | None = DEFAULT_BASELINE_PATH,
+    concurrency: int = 4,
+    on_event: Callable[[dict[str, Any]], Any | Awaitable[Any]] | None = None,
+    pool: Any = None,
+) -> dict[str, Any]:
+    """对当前正式生效版本执行全量基线评测，持久化 release_eval_run 并权威绑定至 published_index_version。"""
+    settings = get_settings()
+    setup_logging(settings.log_level)
+    own_pool = pool is None
+    eff_pool = pool or await create_pg_pool(settings)
+    try:
+        active_ver = (await read_runtime_state_from_pg(eff_pool)).active_index_version
+        existing = await get_formal_baseline(eff_pool, active_ver, include_results=False)
+        if existing and existing.get("eval_cases"):
+            base_cases = [normalize_eval_case(c) for c in existing["eval_cases"]]
+        else:
+            if not snapshot_path.exists():
+                raise FileNotFoundError(f"未找到入参快照: {snapshot_path}，请先运行 --mode online 生成快照。")
+            base_cases = [normalize_eval_case(c) for c in (json.loads(snapshot_path.read_text(encoding="utf-8")).get("cases") or ())]
+        if not base_cases:
+            raise RuntimeError("无法生成正式基线：评测题集为空")
+        missing_inputs = [c["id"] for c in base_cases if not isinstance(c.get("search_args"), Mapping)]
+        if missing_inputs:
+            raise RuntimeError(f"正式基线题集存在缺失真实检索入参的用例（禁止伪造）: {missing_inputs[:10]}")
+
+        out_path = save_baseline_path or DEFAULT_BASELINE_PATH
+        report = await run_replay_evaluation(
+            snapshot_path=snapshot_path,
+            index_version=None,
+            base_cases_override=base_cases,
+            limit=None,
+            concurrency=concurrency,
+            output_path=out_path,
+            on_event=on_event,
+        )
+        executed = report.pop("executed_cases", base_cases)
+        eval_run_id = generate_eval_run_id("base")
+        await save_eval_run(
+            eff_pool,
+            eval_run={
+                "eval_run_id": eval_run_id,
+                "release_id": None,
+                "run_kind": "formal_baseline",
+                "index_version": active_ver,
+                "baseline_version": None,
+                "baseline_eval_run_id": None,
+                "is_release_eligible": False,
+                "retrieval_config": report["retrieval_config"],
+                "eval_cases_hash": compute_eval_cases_hash(executed),
+                "eval_cases": executed,
+                "summary": report["summary"],
+                "gate": {"decision": "BASELINE", "passed": True, "reasons": []},
+                "results": report["results"],
+            },
+            bind_formal_version=active_ver,
+        )
+        report.update({"eval_run_id": eval_run_id, "run_kind": "formal_baseline", "index_version": active_ver})
+        return report
+    finally:
+        if own_pool:
+            await eff_pool.close()
 
 
 async def run_release_gate(
     *,
     index_version: str | None = None,
+    release_id: str | None = None,
     baseline_path: Path | None = None,
     save_baseline_path: Path | None = None,
     extra_eval_path: Path | None = None,
+    extra_eval_cases: Sequence[Mapping[str, Any]] | None = None,
     snapshot_path: Path = SNAPSHOT_PATH,
     extra_cache_path: Path = EXTRA_CAPTURE_CACHE_PATH,
     limit: int | None = None,
@@ -1014,157 +1113,281 @@ async def run_release_gate(
     kinds: set[str] | None = None,
     policy_overrides: dict[str, Any] | None = None,
     output_path: Path = REPLAY_REPORT_PATH,
-    min_cases_per_new_tool: int = 2,
-    max_mrr_drop: float = 0.02,
+    min_cases_per_new_tool: int = STANDARD_MIN_CASES_PER_NEW_TOOL,
+    max_mrr_drop: float = STANDARD_MAX_MRR_DROP,
     capture_missing_with_llm: bool = True,
+    job_id: str | None = None,
     on_event: Callable[[dict[str, Any]], Any | Awaitable[Any]] | None = None,
+    pool: Any = None,
 ) -> dict[str, Any]:
-    """执行 3.8 完整发布前门禁：冷启动检查 → 缺失用例真实 LLM 采集 → 影子索引回放 → 基线对比 → PASS/BLOCK。"""
+    """执行 04 完整发布前全量评测门禁：PG 正式基线 + 跨批次累计题集 + 独立 ToolRetriever 回放 + 持久化。"""
     settings = get_settings()
     setup_logging(settings.log_level)
+    clean_overrides = {k: v for k, v in (policy_overrides or {}).items() if v is not None}
 
-    if index_version and index_version.strip():
-        resolved_ver = index_version.strip()
-    else:
-        pool = await create_pg_pool(settings)
-        redis_client = await create_redis_client(settings)
-        try:
-            resolved_ver = await get_active_index_version(pool, redis_client)
-        finally:
-            await redis_client.aclose()
-            await pool.close()
+    own_pool = pool is None
+    eff_pool = pool or await create_pg_pool(settings)
+    batch: dict[str, Any] | None = None
+    eval_job_marked = False
+    try:
+        active_ver = (await read_runtime_state_from_pg(eff_pool)).active_index_version
 
-    added_tools = await _fetch_added_tools_for_snapshot(resolved_ver)
-    all_eval_cases = _load_eval_cases(EVAL_PATH) if EVAL_PATH.exists() else []
-    extra_cases_raw = _load_eval_cases(extra_eval_path) if extra_eval_path is not None else []
-    combined_eval_cases = [*all_eval_cases, *extra_cases_raw]
-
-    # 先执行冷启动检查，新工具缺正例时直接快速 BLOCK
-    if added_tools and min_cases_per_new_tool > 0:
-        pre_gate = evaluate_gate_decision(
-            candidate_summary={"access_leaks": 0},
-            baseline_summary=None,
-            candidate_results=[],
-            added_tools=added_tools,
-            all_eval_cases=combined_eval_cases,
-            min_cases_per_new_tool=min_cases_per_new_tool,
-        )
-        await _emit_eval_event(
-            on_event,
-            "gate_cold_start_check",
-            message=(
-                f"冷启动覆盖检查未通过：{len(pre_gate['missing_cold_start_tools'])} 个新增工具缺少正例"
-                if pre_gate["missing_cold_start_tools"]
-                else f"冷启动覆盖检查通过：{len(added_tools)} 个新增工具均满足 ≥{min_cases_per_new_tool} 条正例"
-            ),
-            payload={
-                "added_tools": added_tools,
-                "missing_cold_start_tools": pre_gate["missing_cold_start_tools"],
-                "passed": not bool(pre_gate["missing_cold_start_tools"]),
-            },
-        )
-        if pre_gate["missing_cold_start_tools"]:
-            report = {
-                "mode": "gate",
-                "index_version": resolved_ver,
-                "added_tools": added_tools,
-                "summary": {},
-                "results": [],
-                "gate": pre_gate,
-            }
-            await _emit_eval_event(on_event, "gate_decision", message=f"发布前评测被阻断 (BLOCK): {'; '.join(pre_gate['reasons'])}", payload=pre_gate)
-            print(f"\n=== 3.8 发布门禁结果: BLOCK ({resolved_ver}) ===")
-            for reason in pre_gate["reasons"]:
-                print(f"- [BLOCK] {reason}")
+        # 显式为当前正式版本生成/刷新基线
+        if index_version is None and release_id is None and save_baseline_path is not None:
+            if limit is None and kinds is None and not clean_overrides:
+                return await run_formal_baseline_eval(
+                    snapshot_path=snapshot_path,
+                    save_baseline_path=save_baseline_path,
+                    concurrency=concurrency,
+                    on_event=on_event,
+                    pool=eff_pool,
+                )
+            report = await run_replay_evaluation(
+                snapshot_path=snapshot_path, index_version=None, limit=limit,
+                concurrency=concurrency, kinds=kinds, policy_overrides=clean_overrides,
+                output_path=save_baseline_path, on_event=on_event,
+            )
+            report.pop("executed_cases", None)
+            report.update({"run_kind": "debug_sample", "is_release_eligible": False})
             return report
 
-    if not snapshot_path.exists():
-        raise FileNotFoundError(f"未找到入参快照: {snapshot_path}，请先运行 --mode online 生成快照。")
-    snapshot_doc = json.loads(snapshot_path.read_text(encoding="utf-8"))
-    snapshot_ids = {str(c["id"]) for c in snapshot_doc.get("cases", ())}
+        # 解析目标候选版本与所属 Release 批次
+        if release_id and release_id.strip():
+            async with eff_pool.connection() as conn:
+                row = await (await conn.execute("SELECT * FROM release_batch WHERE release_id = %s;", (release_id.strip(),))).fetchone()
+            if row is None:
+                raise ValueError(f"未找到发布批次: {release_id}")
+            batch = dict(row)
+            resolved_ver = (index_version or "").strip() or str(batch.get("current_candidate_version") or "").strip()
+            if not resolved_ver:
+                raise ValueError(f"发布批次 {batch['release_id']} 无可评测的候选版本")
+        elif index_version and index_version.strip():
+            resolved_ver = index_version.strip()
+            batch = await find_release_by_candidate(eff_pool, resolved_ver)
+        else:
+            resolved_ver = active_ver
 
-    # 对附加评测集中不在冻结快照内的新用例，按红线 4 调真实 LLM 采集并旁路缓存（复测零重复 LLM）
-    extra_capture_summary: dict[str, Any] = {}
-    captured_extra = await resolve_extra_eval_snapshot_cases(
-        extra_cases_raw,
-        snapshot_ids=snapshot_ids,
-        cache_path=extra_cache_path,
-        capture_missing_with_llm=capture_missing_with_llm,
-        settings=settings,
-        concurrency=concurrency,
-        on_event=on_event,
-        capture_summary_out=extra_capture_summary,
-    )
-
-    report = await run_replay_evaluation(
-        snapshot_path=snapshot_path,
-        index_version=index_version,
-        extra_snapshot_cases=captured_extra,
-        limit=limit,
-        concurrency=concurrency,
-        kinds=kinds,
-        policy_overrides=policy_overrides,
-        output_path=output_path,
-        on_event=on_event,
-    )
-
-    baseline_summary: dict[str, Any] | None = None
-    baseline_results: list[dict[str, Any]] | None = None
-    if baseline_path is not None:
-        if not baseline_path.exists():
-            raise FileNotFoundError(f"未找到基线评测文件: {baseline_path}")
-        baseline_doc = json.loads(baseline_path.read_text(encoding="utf-8"))
-        baseline_summary = baseline_doc.get("summary")
-        baseline_results = baseline_doc.get("results")
-
-    gate = evaluate_gate_decision(
-        candidate_summary=report["summary"],
-        baseline_summary=baseline_summary,
-        candidate_results=report["results"],
-        baseline_results=baseline_results,
-        added_tools=added_tools,
-        all_eval_cases=combined_eval_cases,
-        min_cases_per_new_tool=min_cases_per_new_tool,
-        max_mrr_drop=max_mrr_drop,
-    )
-    report["added_tools"] = added_tools
-    report["baseline_path"] = str(baseline_path) if baseline_path else None
-    report["baseline_summary"] = baseline_summary
-    report["extra_capture_summary"] = extra_capture_summary
-    report["gate"] = gate
-
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-    await _emit_eval_event(
-        on_event,
-        "gate_decision",
-        message=f"发布前评测完成: {gate['decision']}" + (f" ({'; '.join(gate['reasons'])})" if gate["reasons"] else ""),
-        payload=gate,
-    )
-
-    print(f"\n=== 3.8 发布门禁结果: {gate['decision']} (index_version={resolved_ver}) ===")
-    print(f"- Deltas: {gate['deltas']} | 新增工具评测: {gate['new_tool_summary']}")
-    if gate["reasons"]:
-        for reason in gate["reasons"]:
-            print(f"- [BLOCK] {reason}")
-    if gate["regressed_cases"]:
-        print(f"- 退化用例明细 ({len(gate['regressed_cases'])} 条):")
-        for rc in gate["regressed_cases"][:15]:
-            print(
-                f"  * [{rc['kind']}] {rc['id']} | expected={rc['expected_tools']} | "
-                f"rank {rc['baseline_rank']} -> {rc['candidate_rank']} | recalled={rc['candidate_recalled']}"
+        if batch is not None and batch["base_version"] != active_ver:
+            raise ReleaseConflictError(
+                f"批次 {batch['release_id']} 基于旧正式版本 {batch['base_version']}，当前正式版本已推进为 {active_ver}，请重新同步构建"
             )
 
-    if save_baseline_path is not None:
-        if baseline_path is None or gate["passed"]:
-            save_baseline_path.parent.mkdir(parents=True, exist_ok=True)
-            save_baseline_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            print(f"[OK] 基线快照已保存至 {save_baseline_path}")
-        else:
-            print(f"[SKIP] 门禁未通过，跳过覆盖基线文件 {save_baseline_path}")
+        ineligible_reasons: list[str] = []
+        if batch is None:
+            ineligible_reasons.append("未关联有效 Release 发布批次（仅可用于调试）")
+        elif batch.get("current_candidate_version") != resolved_ver:
+            ineligible_reasons.append(f"候选 {resolved_ver} 不是批次当前候选 ({batch.get('current_candidate_version')})")
+        if limit is not None:
+            ineligible_reasons.append(f"设置了抽样上限 limit={limit}，抽样结果不可用于发布")
+        if kinds is not None:
+            ineligible_reasons.append(f"过滤了用例类型 kinds={sorted(kinds)}，非全量评测")
+        if clean_overrides:
+            ineligible_reasons.append("使用了临时调参 policy_overrides，不可用于发布")
+        if min_cases_per_new_tool < STANDARD_MIN_CASES_PER_NEW_TOOL:
+            ineligible_reasons.append(f"冷启动最少正例被放宽为 {min_cases_per_new_tool}（要求 ≥{STANDARD_MIN_CASES_PER_NEW_TOOL}）")
+        if max_mrr_drop > STANDARD_MAX_MRR_DROP + 1e-9:
+            ineligible_reasons.append(f"MRR 降幅阈值被放宽为 {max_mrr_drop}（要求 ≤{STANDARD_MAX_MRR_DROP}）")
+        if baseline_path is not None:
+            ineligible_reasons.append("显式指定了本地基线文件 baseline_path，不可用于正式发布")
 
-    return report
+        base_ver = str(batch["base_version"]) if batch is not None else active_ver
+        pg_base = await get_formal_baseline(eff_pool, base_ver, include_results=True)
+        baseline_summary: dict[str, Any] | None = None
+        baseline_results: list[dict[str, Any]] | None = None
+        baseline_eval_run_id: str | None = None
+        baseline_version: str | None = None
+        inherited_cases: list[dict[str, Any]] = []
+
+        if not ineligible_reasons:
+            if pg_base is None:
+                raise RuntimeError(
+                    f"当前正式版本 {base_ver} 尚未生成或绑定正式基线评测，请先对正式版本执行全量基线评测（禁止跳过基线比较或选用任意文件）"
+                )
+            baseline_summary = pg_base["summary"]
+            baseline_results = pg_base["results"]
+            baseline_eval_run_id = pg_base["eval_run_id"]
+            baseline_version = pg_base["index_version"]
+            inherited_cases = [normalize_eval_case(c) for c in (pg_base.get("eval_cases") or ())]
+        else:
+            if baseline_path is not None and baseline_path.exists():
+                bdoc = json.loads(baseline_path.read_text(encoding="utf-8"))
+                baseline_summary, baseline_results, baseline_version = bdoc.get("summary"), bdoc.get("results"), bdoc.get("index_version")
+            elif pg_base is not None:
+                baseline_summary, baseline_results = pg_base["summary"], pg_base["results"]
+                baseline_eval_run_id, baseline_version = pg_base["eval_run_id"], pg_base["index_version"]
+            else:
+                ineligible_reasons.append(f"当前正式版本 {base_ver} 缺少 PostgreSQL 绑定正式基线")
+            if pg_base is not None and (baseline_path is None or not baseline_path.exists()):
+                inherited_cases = [normalize_eval_case(c) for c in (pg_base.get("eval_cases") or ())]
+            elif snapshot_path.exists():
+                inherited_cases = [normalize_eval_case(c) for c in (json.loads(snapshot_path.read_text(encoding="utf-8")).get("cases") or ())]
+
+        is_formal_full = len(ineligible_reasons) == 0
+        run_kind: Literal["candidate_gate", "debug_sample"] = "candidate_gate" if is_formal_full else "debug_sample"
+
+        if extra_eval_cases is not None:
+            batch_extra = [normalize_eval_case(c) for c in extra_eval_cases]
+            if batch is not None and is_formal_full and batch["status"] != "published":
+                batch = await update_release_eval_cases(eff_pool, release_id=batch["release_id"], cases=batch_extra)
+        elif extra_eval_path is not None:
+            batch_extra = [normalize_eval_case(c) for c in _load_eval_cases(extra_eval_path)]
+            if batch is not None and is_formal_full and batch["status"] != "published":
+                batch = await update_release_eval_cases(eff_pool, release_id=batch["release_id"], cases=batch_extra)
+        elif batch is not None:
+            batch_extra = [normalize_eval_case(c) for c in (batch.get("eval_cases") or ())]
+        else:
+            batch_extra = []
+
+        if batch is not None and is_formal_full and batch["status"] != "published" and job_id:
+            await set_release_eval_job(eff_pool, release_id=batch["release_id"], eval_job_id=job_id)
+            eval_job_marked = True
+
+        inherited_ids = {str(c["id"]) for c in inherited_cases}
+        merged_planned = merge_eval_cases(inherited_cases, batch_extra)
+        eval_cases_hash = compute_eval_cases_hash(merged_planned)
+        added_tools = await _fetch_added_tools_for_snapshot(resolved_ver, pool=eff_pool)
+        retrieval_config = build_retrieval_config_snapshot(settings, policy_overrides=clean_overrides)
+
+        planned_base = [c for c in merged_planned if c["id"] in inherited_ids]
+        planned_new = [c for c in merged_planned if c["id"] not in inherited_ids]
+        planned_selected = [*_select_cases(planned_base, kinds=kinds, limit=limit), *[c for c in planned_new if kinds is None or c["kind"] in kinds]]
+
+        async def _finish(
+            *,
+            summary_obj: dict[str, Any],
+            gate_obj: dict[str, Any],
+            results_list: list[dict[str, Any]],
+            executed_list: list[dict[str, Any]],
+            extra_cap: dict[str, Any],
+            base_report: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
+            eligible = bool(is_formal_full and gate_obj["passed"] and baseline_eval_run_id is not None)
+            eval_run_id = generate_eval_run_id()
+            summary_stored = {
+                **summary_obj,
+                "baseline_summary": baseline_summary,
+                "inherited_case_count": len(inherited_cases),
+                "added_case_count": len(planned_new),
+            }
+            gate_stored = {
+                **gate_obj,
+                "ineligible_reasons": ineligible_reasons,
+                "added_tools": added_tools,
+                "extra_capture_summary": extra_cap,
+            }
+            if batch is not None:
+                await save_eval_run(
+                    eff_pool,
+                    eval_run={
+                        "eval_run_id": eval_run_id,
+                        "release_id": batch["release_id"],
+                        "run_kind": run_kind,
+                        "index_version": resolved_ver,
+                        "baseline_version": baseline_version,
+                        "baseline_eval_run_id": baseline_eval_run_id,
+                        "is_release_eligible": eligible,
+                        "retrieval_config": retrieval_config,
+                        "eval_cases_hash": eval_cases_hash,
+                        "eval_cases": executed_list,
+                        "summary": summary_stored,
+                        "gate": gate_stored,
+                        "results": results_list,
+                    },
+                )
+            out = {
+                **(base_report or {"mode": "gate", "index_version": resolved_ver}),
+                "eval_run_id": eval_run_id,
+                "release_id": batch["release_id"] if batch else None,
+                "run_kind": run_kind,
+                "is_release_eligible": eligible,
+                "ineligible_reasons": ineligible_reasons,
+                "baseline_version": baseline_version,
+                "baseline_eval_run_id": baseline_eval_run_id,
+                "baseline_summary": baseline_summary,
+                "retrieval_config": retrieval_config,
+                "inherited_case_count": len(inherited_cases),
+                "added_case_count": len(planned_new),
+                "added_tools": added_tools,
+                "extra_capture_summary": extra_cap,
+                "summary": summary_obj,
+                "results": results_list,
+                "gate": gate_obj,
+            }
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            await _emit_eval_event(
+                on_event,
+                "gate_decision",
+                message=f"发布前评测完成: {gate_obj['decision']}" + (f" ({'; '.join(gate_obj['reasons'])})" if gate_obj["reasons"] else ""),
+                payload={**gate_obj, "eval_run_id": eval_run_id, "is_release_eligible": eligible},
+            )
+            print(f"\n=== 04 发布门禁结果: {gate_obj['decision']} (ver={resolved_ver}, eligible={eligible}) ===")
+            for reason in gate_obj["reasons"]:
+                print(f"- [BLOCK] {reason}")
+            return out
+
+        # 1. 冷启动前置检查（核对本轮实际计划执行的题集）
+        if added_tools and min_cases_per_new_tool > 0:
+            pre_gate = evaluate_gate_decision(
+                candidate_summary={"access_leaks": 0}, baseline_summary=None, candidate_results=[],
+                added_tools=added_tools, all_eval_cases=planned_selected, min_cases_per_new_tool=min_cases_per_new_tool,
+            )
+            await _emit_eval_event(
+                on_event, "gate_cold_start_check",
+                message=(
+                    f"冷启动覆盖检查未通过：{len(pre_gate['missing_cold_start_tools'])} 个新增工具缺少有效正例"
+                    if pre_gate["missing_cold_start_tools"]
+                    else f"冷启动覆盖检查通过：{len(added_tools)} 个新增工具均满足 ≥{min_cases_per_new_tool} 条有效正例"
+                ),
+                payload={"added_tools": added_tools, "missing_cold_start_tools": pre_gate["missing_cold_start_tools"], "passed": not bool(pre_gate["missing_cold_start_tools"])},
+            )
+            if pre_gate["missing_cold_start_tools"]:
+                return await _finish(summary_obj={}, gate_obj=pre_gate, results_list=[], executed_list=planned_selected, extra_cap={})
+
+        # 2. 对合并题集中缺少真实 search_args 的用例调用真实 LLM 采集
+        already_captured = {str(c["id"]) for c in merged_planned if isinstance(c.get("search_args"), Mapping)}
+        need_capture = [c for c in merged_planned if str(c["id"]) not in already_captured]
+        extra_capture_summary: dict[str, Any] = {}
+        captured_list = await resolve_extra_eval_snapshot_cases(
+            need_capture, snapshot_ids=already_captured, cache_path=extra_cache_path,
+            capture_missing_with_llm=capture_missing_with_llm, settings=settings,
+            concurrency=concurrency, on_event=on_event, capture_summary_out=extra_capture_summary,
+        )
+        captured_by_id = {str(c["id"]): c for c in captured_list}
+        merged_ready = [captured_by_id.get(str(c["id"]), c) for c in merged_planned]
+        replay_base = [c for c in merged_ready if str(c["id"]) in inherited_ids]
+        replay_extra = [c for c in merged_ready if str(c["id"]) not in inherited_ids]
+
+        # 3. 独立 ToolRetriever 全量回放（显式候选版本，强制关闭正式缓存）
+        report = await run_replay_evaluation(
+            snapshot_path=snapshot_path, index_version=resolved_ver,
+            base_cases_override=replay_base, extra_snapshot_cases=replay_extra,
+            limit=limit, concurrency=concurrency, kinds=kinds,
+            policy_overrides=clean_overrides, output_path=output_path, on_event=on_event,
+        )
+        executed_cases = report.pop("executed_cases", merged_ready)
+
+        # 4. 门禁判定与持久化
+        gate = evaluate_gate_decision(
+            candidate_summary=report["summary"], baseline_summary=baseline_summary,
+            candidate_results=report["results"], baseline_results=baseline_results,
+            added_tools=added_tools, all_eval_cases=executed_cases,
+            min_cases_per_new_tool=min_cases_per_new_tool, max_mrr_drop=max_mrr_drop,
+            require_baseline=is_formal_full, require_access_coverage=is_formal_full,
+        )
+        return await _finish(
+            summary_obj=report["summary"], gate_obj=gate, results_list=report["results"],
+            executed_list=executed_cases, extra_cap=extra_capture_summary, base_report=report,
+        )
+    except Exception as exc:
+        if batch is not None and eval_job_marked:
+            await fail_release_stage(
+                eff_pool, release_id=batch["release_id"], stage="eval", error_message=f"{type(exc).__name__}: {exc}"
+            )
+        raise
+    finally:
+        if own_pool:
+            await eff_pool.close()
 
 
 async def export_anomalies_from_call_log(

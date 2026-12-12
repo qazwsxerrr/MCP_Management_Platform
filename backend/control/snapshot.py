@@ -210,11 +210,15 @@ async def stage_description_override(
     description_override: str | None,
     *,
     base_version: str | None = None,
+    release_id: str | None = None,
+    operator: str = "control_plane",
     pool: AsyncConnectionPool | None = None,
     redis_client: aioredis.Redis | None = None,
     embeddings: OpenAIEmbeddings | None = None,
 ) -> dict[str, Any]:
-    """设置/清除平台 description_override，仅重算该单工具向量并生成新影子快照（继承正式基线，不污染线上）。"""
+    """设置/清除平台 description_override，仅重算该单工具向量并生成新影子快照（同批次保留正式基线并清除旧候选 PASS）。"""
+    from backend.control.release_store import attach_override_candidate
+
     policy = get_gateway_policy_config()
     async with managed_control_deps(pool=pool, redis_client=redis_client, embeddings=embeddings, need_embeddings=True) as (
         settings, eff_pool, eff_redis, eff_emb
@@ -222,6 +226,17 @@ async def stage_description_override(
         assert eff_emb is not None
         active_ver = (await read_runtime_state_from_pg(eff_pool)).active_index_version
         source_ver = (base_version or "").strip() or active_ver
+        if release_id and release_id.strip() and not (base_version and base_version.strip()):
+            async with eff_pool.connection() as conn:
+                rel_row = await (
+                    await conn.execute(
+                        "SELECT current_candidate_version, base_version FROM release_batch WHERE release_id = %s;",
+                        (release_id.strip(),),
+                    )
+                ).fetchone()
+                if rel_row is None:
+                    raise ValueError(f"未找到发布批次: {release_id}")
+                source_ver = str(rel_row.get("current_candidate_version") or rel_row["base_version"]).strip()
         async with eff_pool.connection() as conn:
             target = await (
                 await conn.execute(
@@ -305,7 +320,21 @@ async def stage_description_override(
                     ),
                 )
 
+        batch = await attach_override_candidate(
+            eff_pool,
+            release_id=release_id,
+            source_version=source_ver,
+            formal_base_version=resolved_formal_base,
+            candidate_version=cand_ver,
+            tool_name=tool_name,
+            description_override=cleaned_ovr,
+            effective_description=eff_desc,
+            server_name=str(target["server_name"]),
+            operator=operator,
+        )
+
         return {
+            "release_id": batch["release_id"],
             "base_version": source_ver,
             "formal_base_version": resolved_formal_base,
             "candidate_version": cand_ver,
@@ -335,6 +364,12 @@ async def prune_old_snapshots(pool: AsyncConnectionPool, *, protected: Sequence[
 
             pub_rows = await (await conn.execute("SELECT index_version FROM published_index_version;")).fetchall()
             keep.update(str(r["index_version"]) for r in pub_rows)
+            pending_rows = await (
+                await conn.execute(
+                    "SELECT current_candidate_version FROM release_batch WHERE current_candidate_version IS NOT NULL AND status IN ('syncing', 'staged');"
+                )
+            ).fetchall()
+            keep.update(str(r["current_candidate_version"]) for r in pending_rows)
 
             rows = await (
                 await conn.execute(
@@ -360,6 +395,11 @@ async def prune_old_snapshots(pool: AsyncConnectionPool, *, protected: Sequence[
                           SELECT 1 FROM gateway_runtime_state g
                           WHERE g.id = 1
                             AND (g.active_index_version = s.index_version OR g.prev_index_version = s.index_version)
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM release_batch rb
+                          WHERE rb.current_candidate_version = s.index_version
+                            AND rb.status IN ('syncing', 'staged')
                       )
                     RETURNING s.index_version;
                     """,

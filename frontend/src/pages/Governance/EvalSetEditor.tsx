@@ -17,6 +17,9 @@ interface EditableCase extends EvalCaseItem {
 }
 
 interface EvalSetEditorProps {
+  releaseId?: string | null;
+  releaseCases?: EvalCaseItem[];
+  readOnly?: boolean;
   selectedSetName: string;
   onSelectSetName: (name: string) => void;
   defaultServerName?: string | null;
@@ -25,6 +28,9 @@ interface EvalSetEditorProps {
 }
 
 export function EvalSetEditor({
+  releaseId,
+  releaseCases,
+  readOnly = false,
   selectedSetName,
   onSelectSetName,
   defaultServerName,
@@ -32,6 +38,7 @@ export function EvalSetEditor({
   addedTools = [],
 }: EvalSetEditorProps) {
   const qc = useQueryClient();
+  const isBatchMode = Boolean(releaseId);
   const [rows, setRows] = useState<EditableCase[]>([]);
   const [note, setNote] = useState("");
   const [toolFilter, setToolFilter] = useState("");
@@ -41,35 +48,41 @@ export function EvalSetEditor({
   const setsQuery = useQuery({
     queryKey: ["eval-sets"],
     queryFn: governanceApi.listEvalSets,
+    enabled: !isBatchMode,
   });
 
   const detailQuery = useQuery({
     queryKey: ["eval-set", selectedSetName],
     queryFn: () => governanceApi.getEvalSet(selectedSetName),
-    enabled: Boolean(selectedSetName),
+    enabled: !isBatchMode && Boolean(selectedSetName),
   });
 
   useEffect(() => {
     setSaveAsName(selectedSetName);
   }, [selectedSetName]);
 
+  const toEditable = (cases: EvalCaseItem[]): EditableCase[] =>
+    cases.map((c, idx) => ({
+      id: c.id,
+      kind: c.kind || "positive",
+      query: c.query,
+      roles: c.roles && c.roles.length > 0 ? c.roles : ["admin"],
+      expected_tools: c.expected_tools || [],
+      forbidden_tools: c.forbidden_tools || [],
+      expected_empty: Boolean(c.expected_empty),
+      _key: `${c.id}_${idx}`,
+      _selected: true,
+    }));
+
   useEffect(() => {
+    if (isBatchMode) {
+      setRows(toEditable(releaseCases ?? []));
+      return;
+    }
     if (!detailQuery.data) return;
     setNote(detailQuery.data.note || "");
-    setRows(
-      (detailQuery.data.cases || []).map((c, idx) => ({
-        id: c.id,
-        kind: c.kind || "positive",
-        query: c.query,
-        roles: c.roles && c.roles.length > 0 ? c.roles : ["common"],
-        expected_tools: c.expected_tools || [],
-        forbidden_tools: c.forbidden_tools || [],
-        expected_empty: Boolean(c.expected_empty),
-        _key: `${c.id}_${idx}`,
-        _selected: true,
-      })),
-    );
-  }, [detailQuery.data]);
+    setRows(toEditable(detailQuery.data.cases || []));
+  }, [isBatchMode, releaseCases, detailQuery.data]);
 
   const allToolsInSet = useMemo(() => {
     const s = new Set<string>(addedTools);
@@ -99,41 +112,50 @@ export function EvalSetEditor({
 
   const saveMutation = useMutation({
     mutationFn: async () => {
-      const targetName = saveAsName.trim();
-      if (!targetName) throw new Error("请填写评测集文件名");
       const activeCases: EvalCaseItem[] = rows
         .filter((r) => r._selected)
         .map((r) => ({
           id: r.id.trim(),
           kind: r.kind,
           query: r.query.trim(),
-          roles: r.roles.filter(Boolean).length > 0 ? r.roles.filter(Boolean) : ["common"],
+          roles: r.roles.filter(Boolean).length > 0 ? r.roles.filter(Boolean) : ["admin"],
           expected_tools: r.expected_tools.filter(Boolean),
           forbidden_tools: r.forbidden_tools ?? [],
           expected_empty: Boolean(r.expected_empty),
         }));
 
-      if (activeCases.length === 0) {
-        throw new Error("至少保留 1 条已勾选的测试题再保存");
-      }
       for (const c of activeCases) {
         if (!c.id || !c.query) {
           throw new Error("存在空的用例 ID 或 query，请补全后再保存");
         }
       }
 
-      return governanceApi.saveEvalSet(targetName, {
+      if (isBatchMode && releaseId) {
+        await governanceApi.saveReleaseEvalCases(releaseId, activeCases);
+        return { count: activeCases.length, label: `批次 ${releaseId} (PostgreSQL)` };
+      }
+
+      const targetName = saveAsName.trim();
+      if (!targetName) throw new Error("请填写评测集文件名");
+      if (activeCases.length === 0) throw new Error("至少保留 1 条已勾选的测试题再保存");
+      const res = await governanceApi.saveEvalSet(targetName, {
         server_name: detailQuery.data?.server_name ?? defaultServerName ?? null,
         candidate_version: detailQuery.data?.candidate_version ?? defaultCandidateVersion ?? null,
         note: note.trim(),
         cases: activeCases,
       });
+      return { count: res.case_count, label: res.path, name: res.name };
     },
     onSuccess: (res) => {
-      toast.success(`已保存 ${res.case_count} 条测试题至 ${res.path}`);
-      qc.invalidateQueries({ queryKey: ["eval-sets"] });
-      qc.invalidateQueries({ queryKey: ["eval-set", res.name] });
-      onSelectSetName(res.name);
+      toast.success(`已保存 ${res.count} 条测试题至 ${res.label}`);
+      if (isBatchMode && releaseId) {
+        qc.invalidateQueries({ queryKey: ["release", releaseId] });
+        qc.invalidateQueries({ queryKey: ["releases"] });
+      } else if (res.name) {
+        qc.invalidateQueries({ queryKey: ["eval-sets"] });
+        qc.invalidateQueries({ queryKey: ["eval-set", res.name] });
+        onSelectSetName(res.name);
+      }
     },
     onError: (err) => {
       toast.error(formatApiError(err));
@@ -186,43 +208,51 @@ export function EvalSetEditor({
       {/* 顶部工具栏 */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E8E5DF] bg-white p-4">
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-medium text-[#6A665E]">评测集</span>
-            <NativeSelect
-              value={selectedSetName}
-              onChange={(e) => onSelectSetName(e.target.value)}
-              className="min-w-52 text-xs"
-            >
-              <option value="">请选择或新建评测集</option>
-              {(setsQuery.data?.sets ?? []).map((s) => (
-                <option key={s.name} value={s.name}>
-                  {formatEvalSetLabel(s)}
-                </option>
-              ))}
-            </NativeSelect>
-            {selectedSetName && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={deleteMutation.isPending}
-                onClick={() => deleteMutation.mutate(selectedSetName)}
-                title="删除当前评测集"
-              >
-                <Trash2 className="h-3.5 w-3.5 text-[#B9382C]" />
-              </Button>
-            )}
-          </div>
+          {isBatchMode ? (
+            <span className="text-xs text-[#6A665E]">
+              当前批次新增测试题 <code className="font-mono font-medium text-[#1F1E1C]">{releaseId}</code>（保存至 PostgreSQL；评测时将自动与正式基线历史题集合并去重）
+            </span>
+          ) : (
+            <>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-[#6A665E]">评测集</span>
+                <NativeSelect
+                  value={selectedSetName}
+                  onChange={(e) => onSelectSetName(e.target.value)}
+                  className="min-w-52 text-xs"
+                >
+                  <option value="">请选择或新建评测集</option>
+                  {(setsQuery.data?.sets ?? []).map((s) => (
+                    <option key={s.name} value={s.name}>
+                      {formatEvalSetLabel(s)}
+                    </option>
+                  ))}
+                </NativeSelect>
+                {selectedSetName && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={deleteMutation.isPending}
+                    onClick={() => deleteMutation.mutate(selectedSetName)}
+                    title="删除当前评测集"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-[#B9382C]" />
+                  </Button>
+                )}
+              </div>
 
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs text-[#6A665E]">保存为</span>
-            <Input
-              value={saveAsName}
-              onChange={(e) => setSaveAsName(e.target.value)}
-              placeholder="eval_set_name"
-              className="h-9 w-52 font-mono text-xs"
-            />
-          </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs text-[#6A665E]">保存为</span>
+                <Input
+                  value={saveAsName}
+                  onChange={(e) => setSaveAsName(e.target.value)}
+                  placeholder="eval_set_name"
+                  className="h-9 w-52 font-mono text-xs"
+                />
+              </div>
+            </>
+          )}
 
           <Badge variant="neutral">
             已勾选 {selectedCount} / {rows.length} 条
@@ -230,29 +260,50 @@ export function EvalSetEditor({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={addNewRow}>
+          <Button type="button" variant="outline" size="sm" disabled={readOnly} onClick={addNewRow}>
             <Plus className="h-3.5 w-3.5" />
             新增测试题
           </Button>
-          {selectedSetName && (
-            <Button type="button" variant="outline" size="sm" asChild>
-              <a
-                href={governanceApi.getEvalSetDownloadUrl(selectedSetName)}
-                download={`${selectedSetName}.json`}
-              >
-                <Download className="h-3.5 w-3.5" />
-                导出 JSON
-              </a>
+          {isBatchMode ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={rows.length === 0}
+              onClick={() => {
+                const blob = new Blob([JSON.stringify({ release_id: releaseId, cases: rows.filter((r) => r._selected) }, null, 2)], { type: "application/json" });
+                const u = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = u;
+                a.download = `${releaseId}_eval_cases.json`;
+                a.click();
+                URL.revokeObjectURL(u);
+              }}
+            >
+              <Download className="h-3.5 w-3.5" />
+              导出 JSON
             </Button>
+          ) : (
+            selectedSetName && (
+              <Button type="button" variant="outline" size="sm" asChild>
+                <a
+                  href={governanceApi.getEvalSetDownloadUrl(selectedSetName)}
+                  download={`${selectedSetName}.json`}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  导出 JSON
+                </a>
+              </Button>
+            )
           )}
           <Button
             type="button"
             size="sm"
-            disabled={saveMutation.isPending || rows.length === 0}
+            disabled={readOnly || saveMutation.isPending || (!isBatchMode && rows.length === 0)}
             onClick={() => saveMutation.mutate()}
           >
             <Save className="h-3.5 w-3.5" />
-            {saveMutation.isPending ? "保存中..." : "保存评测集"}
+            {saveMutation.isPending ? "保存中..." : "保存题集"}
           </Button>
         </div>
       </div>

@@ -116,9 +116,14 @@ export interface SnapshotItem {
   added_count: number;
   updated_count: number;
   disabled_count: number;
+  base_index_version?: string | null;
   servers: string[];
   is_active: boolean;
   is_previous: boolean;
+  is_published?: boolean;
+  has_baseline?: boolean;
+  is_pending_candidate?: boolean;
+  published_release_id?: string | null;
 }
 
 export interface SnapshotsResponse {
@@ -162,6 +167,13 @@ export interface EvalSetDetail {
 export interface EvalSummaryMetrics {
   cases?: number;
   kinds?: Record<string, number>;
+  positive_cases?: number;
+  executed_positive_cases?: number;
+  out_of_scope_cases?: number;
+  permission_cases_executed?: number;
+  access_cases_executed?: number;
+  access_cases_errored?: number;
+  access_zero_leak_verified?: boolean;
   recall_at_1?: number | null;
   recall_at_k?: number | null;
   mrr?: number | null;
@@ -170,16 +182,22 @@ export interface EvalSummaryMetrics {
   access_leaks?: number;
   total_avg_ms?: number | null;
   total_p95_ms?: number | null;
+  baseline_summary?: EvalSummaryMetrics | null;
+  inherited_case_count?: number;
+  added_case_count?: number;
   [key: string]: unknown;
 }
 
 export interface BaselineItem {
-  name: string;
-  path: string;
-  mode: string;
-  index_version: string | null;
-  updated_at: string;
-  summary: EvalSummaryMetrics;
+  index_version: string;
+  previous_version?: string | null;
+  release_id?: string | null;
+  tool_count: number;
+  eval_run_id: string | null;
+  has_baseline: boolean;
+  updated_at: string | null;
+  summary: EvalSummaryMetrics | null;
+  retrieval_config?: Record<string, unknown> | null;
 }
 
 export interface BaselinesResponse {
@@ -187,6 +205,70 @@ export interface BaselinesResponse {
   snapshot_ready: boolean;
   count: number;
   baselines: BaselineItem[];
+}
+
+export interface ReleaseEvalRun {
+  eval_run_id: string;
+  release_id: string | null;
+  run_kind: "candidate_gate" | "formal_baseline" | "debug_sample";
+  index_version: string;
+  baseline_version: string | null;
+  baseline_eval_run_id: string | null;
+  is_release_eligible: boolean;
+  retrieval_config: Record<string, unknown>;
+  eval_cases_hash: string;
+  summary: EvalSummaryMetrics;
+  gate: GateDecision & {
+    ineligible_reasons?: string[];
+    added_tools?: string[];
+    extra_capture_summary?: GateJobResult["extra_capture_summary"];
+  };
+  results?: EvalCaseResult[];
+  created_at: string | null;
+}
+
+export interface ReleaseBatchSummary {
+  release_id: string;
+  server_name: string;
+  base_version: string;
+  current_candidate_version: string | null;
+  status: "syncing" | "no_change" | "staged" | "published" | "failed";
+  is_baseline_stale: boolean;
+  interrupted_stage: "sync" | "eval" | null;
+  sync_running: boolean;
+  eval_running: boolean;
+  sync_job_id: string | null;
+  eval_job_id: string | null;
+  diff_summary: Partial<SyncJobResult>;
+  eval_cases_count: number;
+  eligible_eval_run_id: string | null;
+  can_promote: boolean;
+  block_reasons: string[];
+  last_error: string | null;
+  operator: string;
+  active_index_version: string;
+  created_at: string | null;
+  published_at: string | null;
+  latest_eval: ReleaseEvalRun | null;
+}
+
+export interface ReleaseBatchDetail extends ReleaseBatchSummary {
+  eval_cases: EvalCaseItem[];
+  eval_runs: ReleaseEvalRun[];
+  active_baseline: {
+    index_version: string;
+    tool_count: number;
+    eval_run_id: string;
+    summary: EvalSummaryMetrics;
+    retrieval_config: Record<string, unknown>;
+    created_at: string | null;
+  } | null;
+}
+
+export interface ReleasesListResponse {
+  active_index_version: string;
+  count: number;
+  releases: ReleaseBatchSummary[];
 }
 
 // ==================== Governance Jobs & Results ====================
@@ -198,6 +280,7 @@ export interface JobSummary<TResult = Record<string, unknown>> {
   job_id: string;
   job_type: JobType;
   target: string;
+  release_id?: string | null;
   status: JobStatus;
   started_at: string;
   finished_at: string | null;
@@ -264,23 +347,29 @@ export interface IsolationCheck {
 }
 
 export interface SyncJobResult {
+  release_id?: string;
+  base_version?: string;
   server_name: string;
   list_changed_supported: boolean;
   active_index_version: string;
   candidate_version: string | null;
   remote_total: number;
+  formal_tool_count?: number;
+  candidate_tool_count?: number;
   fetch_ms: number;
   rewritten_offline: number;
   classified_offline: number;
   synced_embedded: number;
   reused_embeddings: number;
   unchanged_skipped: number;
+  vectors_reused_total?: number;
   embedding_model: string;
   embed_ms: number;
   added_tools: string[];
   updated_tools: string[];
   disabled_missing: number;
   disabled_missing_tools: string[];
+  missing_from_remote_tools?: string[];
   schema_bumped_tools: string[];
   generated_eval_cases: EvalCaseItem[];
   exported_eval_path: string | null;
@@ -338,6 +427,8 @@ export interface GateDecision {
   deltas: {
     recall_at_k: number | null;
     mrr: number | null;
+    mrr_abs_drop?: number | null;
+    max_mrr_drop?: number;
     access_leaks: number;
   };
 }
@@ -353,11 +444,20 @@ export interface ExtraCaptureCase {
 
 export interface GateJobResult {
   mode: string;
+  eval_run_id?: string;
+  release_id?: string | null;
+  run_kind?: "candidate_gate" | "formal_baseline" | "debug_sample";
+  is_release_eligible?: boolean;
+  ineligible_reasons?: string[];
   index_version: string;
   shadow_mode?: boolean;
   snapshot_path?: string;
+  baseline_version?: string | null;
   baseline_path?: string | null;
   baseline_summary?: EvalSummaryMetrics | null;
+  retrieval_config?: Record<string, unknown>;
+  inherited_case_count?: number;
+  added_case_count?: number;
   added_tools: string[];
   summary: EvalSummaryMetrics;
   results: EvalCaseResult[];
@@ -374,7 +474,9 @@ export interface GateJobResult {
 }
 
 export interface OverrideResponse {
+  release_id?: string;
   base_version: string;
+  formal_base_version?: string;
   candidate_version: string;
   tool_name: string;
   description_override: string | null;
@@ -382,10 +484,13 @@ export interface OverrideResponse {
 }
 
 export interface PromoteResponse {
+  release_id?: string | null;
+  eval_run_id?: string | null;
   previous_version: string | null;
   active_index_version: string;
   promoted_tools: number;
   newly_enabled_tools: string[];
+  removed_tools?: string[];
   policies_upserted: number;
   registry_version: string;
   perm_version: string | null;
@@ -496,6 +601,24 @@ export const governanceApi = {
     }),
   getEvalSetDownloadUrl: (name: string) => `/api/eval/sets/${encodeURIComponent(name)}/download`,
 
+  listReleases: (params?: { limit?: number; server_name?: string }) =>
+    apiRequest<ReleasesListResponse>("/api/releases", { query: params }),
+  getRelease: (releaseId: string) =>
+    apiRequest<ReleaseBatchDetail>(`/api/releases/${encodeURIComponent(releaseId)}`),
+  saveReleaseEvalCases: (releaseId: string, cases: EvalCaseItem[]) =>
+    apiRequest<ReleaseBatchDetail>(`/api/releases/${encodeURIComponent(releaseId)}/eval-cases`, {
+      method: "PUT",
+      body: JSON.stringify({ cases }),
+    }),
+  promoteRelease: (
+    releaseId: string,
+    payload?: { target_version?: string | null; expected_active_version?: string | null; keep_recent_versions?: number; notes?: string },
+  ) =>
+    apiRequest<PromoteResponse>(`/api/releases/${encodeURIComponent(releaseId)}/promote`, {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    }),
+
   listBaselines: () => apiRequest<BaselinesResponse>("/api/eval/baselines"),
   refreshBaseline: (payload: { baseline_name?: string; limit?: number | null; concurrency?: number }) =>
     apiRequest<JobSummary>("/api/eval/baselines/refresh", {
@@ -516,7 +639,8 @@ export const governanceApi = {
     }),
 
   startGate: (payload: {
-    candidate_version: string;
+    candidate_version?: string | null;
+    release_id?: string | null;
     baseline_path?: string | null;
     extra_eval_set_name?: string | null;
     extra_eval_path?: string | null;
@@ -534,13 +658,14 @@ export const governanceApi = {
     tool_name: string;
     description_override: string | null;
     base_version?: string | null;
+    release_id?: string | null;
   }) =>
     apiRequest<OverrideResponse>("/api/governance/override", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
 
-  promote: (payload: { target_version: string; keep_recent_versions?: number }) =>
+  promote: (payload: { target_version?: string | null; release_id?: string | null; expected_active_version?: string | null; keep_recent_versions?: number }) =>
     apiRequest<PromoteResponse>("/api/governance/promote", {
       method: "POST",
       body: JSON.stringify(payload),

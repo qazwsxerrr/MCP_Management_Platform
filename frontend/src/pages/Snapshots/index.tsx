@@ -155,9 +155,18 @@ export function SnapshotsPage() {
                       {snap.is_active ? (
                         <Badge variant="success">线上运行中</Badge>
                       ) : snap.is_previous ? (
-                        <Badge variant="warning">上一版本</Badge>
+                        <Badge variant="warning">上一正式版</Badge>
+                      ) : snap.is_published ? (
+                        <Badge variant="neutral">已发布历史</Badge>
+                      ) : snap.is_pending_candidate ? (
+                        <Badge variant="accent">待发布候选</Badge>
                       ) : (
-                        <Badge variant="neutral">候选快照</Badge>
+                        <Badge variant="neutral">未发布候选</Badge>
+                      )}
+                      {snap.has_baseline && (
+                        <Badge variant="success" className="text-[10px]">
+                          含基线
+                        </Badge>
                       )}
                     </div>
                   </td>
@@ -196,20 +205,21 @@ export function SnapshotsPage() {
                         type="button"
                         variant={snap.is_previous ? "destructive-outline" : "outline"}
                         size="xs"
-                        disabled={snap.is_active || rollbackMutation.isPending}
+                        disabled={snap.is_active || !snap.is_published || rollbackMutation.isPending}
+                        title={!snap.is_published ? "仅允许回滚至曾正式发布的版本" : "回滚至此正式版本"}
                         onClick={() => setConfirmTarget(snap.index_version)}
                       >
                         <RotateCcw className="h-3 w-3" />
                         回滚版本
                       </Button>
-                      {!snap.is_active && (
+                      {!snap.is_active && !snap.is_published && !snap.is_pending_candidate && (
                         <Button
                           type="button"
                           variant="ghost"
                           size="xs"
                           disabled={deleteMutation.isPending}
                           onClick={() => deleteMutation.mutate(snap.index_version)}
-                          title="删除快照"
+                          title="删除未发布快照"
                         >
                           <Trash2 className="h-3 w-3 text-[#B9382C]" />
                         </Button>

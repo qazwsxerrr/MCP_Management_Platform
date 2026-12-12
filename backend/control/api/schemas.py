@@ -63,7 +63,8 @@ class BaselineRefreshRequest(BaseModel):
 class GateRequest(BaseModel):
     """步骤 ④：发布前评测请求。"""
 
-    candidate_version: str = Field(min_length=1)
+    candidate_version: str | None = None
+    release_id: str | None = None
     baseline_path: str | None = None
     extra_eval_path: str | None = None
     extra_eval_set_name: str | None = None
@@ -80,13 +81,22 @@ class OverrideRequest(BaseModel):
     tool_name: str = Field(min_length=1)
     description_override: str | None = None
     base_version: str | None = None
+    release_id: str | None = None
+
+
+class ReleaseEvalCasesUpdateRequest(BaseModel):
+    """批次候选评测题集保存请求（权威持久化至 PostgreSQL）。"""
+
+    cases: list[EvalCaseItem] = Field(default_factory=list)
 
 
 class PromoteRequest(BaseModel):
     """步骤 ⑤：发布上线请求。"""
 
-    target_version: str = Field(min_length=1)
+    target_version: str | None = None
+    release_id: str | None = None
     expected_active_version: str | None = None
+    notes: str = ""
     keep_recent_versions: int = Field(default=5, ge=1, le=50)
 
 

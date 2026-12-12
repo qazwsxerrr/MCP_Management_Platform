@@ -11,6 +11,8 @@ from backend.core.settings import PROJECT_ROOT
 
 BASELINES_DIR = PROJECT_ROOT / ".cache" / "baselines"
 DEFAULT_BASELINE_PATH = BASELINES_DIR / "eval_baseline.json"
+STANDARD_MIN_CASES_PER_NEW_TOOL = 2
+STANDARD_MAX_MRR_DROP = 0.02
 
 
 def _percentile(values: list[float], p: float) -> float | None:
@@ -26,9 +28,10 @@ def _avg(values: list[float]) -> float | None:
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
-    """汇总正例召回与调用准确率、域外拦截率、权限/租户零泄漏及 TTFT/总耗时/Token。"""
+    """汇总正例召回与调用准确率、域外拦截率、权限零泄漏（含实际执行校验）及 TTFT/总耗时/Token。"""
     positive = [r for r in results if r["kind"] == "positive"]
     domain_negatives = [r for r in results if r["kind"] == "out_of_scope"]
+    permission_negatives = [r for r in results if r["kind"] == "permission"]
     access_negatives = [r for r in results if r["kind"] in {"permission", "tenant"}]
 
     ttfts = [float(r["ttft_ms"]) for r in results if r.get("ttft_ms") is not None]
@@ -37,10 +40,21 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     out_tokens = sum(int(r.get("output_tokens") or 0) for r in results)
     all_tokens = sum(int(r.get("total_tokens") or 0) for r in results)
 
+    perm_exec = sum(1 for r in permission_negatives if not r.get("error") and not r.get("skipped_llm_search"))
+    access_exec = sum(1 for r in access_negatives if not r.get("error") and not r.get("skipped_llm_search"))
+    access_err = sum(1 for r in access_negatives if bool(r.get("error")) or bool(r.get("skipped_llm_search")))
+    access_leaks = sum(bool(r.get("leaked_tools")) for r in access_negatives)
     r1_hits = [1 if r.get("rank") == 1 else 0 for r in positive]
     return {
         "cases": len(results),
         "kinds": dict(Counter(r["kind"] for r in results)),
+        "positive_cases": len(positive),
+        "executed_positive_cases": sum(1 for r in positive if not r.get("error")),
+        "out_of_scope_cases": len(domain_negatives),
+        "permission_cases_executed": perm_exec,
+        "access_cases_executed": access_exec,
+        "access_cases_errored": access_err,
+        "access_zero_leak_verified": bool(perm_exec > 0 and access_err == 0 and access_leaks == 0),
         "recall_at_1": round(sum(r1_hits) / len(positive), 4) if positive else None,
         "recall_at_k": round(sum(bool(r.get("hit")) for r in positive) / len(positive), 4) if positive else None,
         "mrr": round(sum(float(r.get("reciprocal_rank") or 0.0) for r in positive) / len(positive), 4)
@@ -62,7 +76,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
         )
         if domain_negatives
         else None,
-        "access_leaks": sum(bool(r.get("leaked_tools")) for r in access_negatives),
+        "access_leaks": access_leaks,
         "recursion_errors": sum(bool(r.get("error")) for r in results),
         "ttft_avg_ms": _avg(ttfts),
         "ttft_p95_ms": _percentile(ttfts, 0.95),
@@ -83,19 +97,21 @@ def evaluate_gate_decision(
     baseline_results: Sequence[Mapping[str, Any]] | None = None,
     added_tools: Collection[str] = (),
     all_eval_cases: Sequence[Mapping[str, Any]] = (),
-    min_cases_per_new_tool: int = 2,
-    max_mrr_drop: float = 0.02,
+    min_cases_per_new_tool: int = STANDARD_MIN_CASES_PER_NEW_TOOL,
+    max_mrr_drop: float = STANDARD_MAX_MRR_DROP,
+    require_baseline: bool = False,
+    require_access_coverage: bool = False,
 ) -> dict[str, Any]:
-    """3.8 评测门禁纯判定逻辑（严格按设计文档）：冷启动检查 + 零泄漏 + Recall@5 ≥ 基线 + MRR 退化 ≤ 0.02。"""
+    """3.8 / 04 评测门禁纯判定逻辑：冷启动覆盖 + 权限/租户零泄漏（含实际执行校验）+ 全量 Recall@5 ≥ 基线 + MRR 绝对降幅 ≤ 0.02。"""
     reasons: list[str] = []
     added_set = {str(t).strip() for t in added_tools if str(t).strip()}
 
-    # 1. 新工具冷启动用例覆盖检查（每个新增工具至少 min_cases_per_new_tool 条正例）
+    # 1. 新工具冷启动用例覆盖检查（每个新增工具至少 min_cases_per_new_tool 条实际参与评测的正例）
     missing_cold_start: dict[str, int] = {}
     if added_set and min_cases_per_new_tool > 0:
         counts: Counter[str] = Counter()
         for case in all_eval_cases:
-            if case.get("kind") == "positive":
+            if case.get("kind") == "positive" and not case.get("error"):
                 for expected_name in case.get("expected_tools") or ():
                     if expected_name in added_set:
                         counts[expected_name] += 1
@@ -108,14 +124,29 @@ def evaluate_gate_decision(
                 f"新工具缺少冷启动正例用例（要求 ≥{min_cases_per_new_tool} 条/工具）: {missing_cold_start}"
             )
 
-    # 2. 权限 / 租户零泄漏（一票否决）
+    # 2. 权限零泄漏（一票否决；未执行权限用例不得计作零泄漏）
     leaks = int(candidate_summary.get("access_leaks") or 0)
     if leaks > 0:
-        reasons.append(f"权限/租户负例出现泄漏: access_leaks={leaks}（要求为 0）")
+        reasons.append(f"权限负例出现泄漏: access_leaks={leaks}（要求为 0）")
+    if require_access_coverage:
+        perm_exec = int(candidate_summary.get("permission_cases_executed") or 0)
+        access_err = int(candidate_summary.get("access_cases_errored") or 0)
+        if perm_exec <= 0 or access_err > 0:
+            reasons.append(
+                f"权限隔离用例未完整执行 (permission={perm_exec}, errors={access_err})，不得计作零泄漏"
+            )
 
-    # 3. 基线对比（严格按 3.8 设计文档：Recall@5 ≥ 基线，MRR 退化 ≤ max_mrr_drop）
+    # 3. 全量基线对比（Recall@5 ≥ 基线，MRR 绝对降幅 ≤ max_mrr_drop，不设额外单工具召回门槛）
     regressed_cases: list[dict[str, Any]] = []
-    deltas: dict[str, Any] = {"recall_at_k": None, "mrr": None, "access_leaks": leaks}
+    deltas: dict[str, Any] = {
+        "recall_at_k": None,
+        "mrr": None,
+        "mrr_abs_drop": None,
+        "max_mrr_drop": max_mrr_drop,
+        "access_leaks": leaks,
+    }
+    if baseline_summary is None and require_baseline:
+        reasons.append("缺少与当前正式版本匹配的绑定基线，禁止跳过基线比较放行")
     if baseline_summary is not None:
         baseline_by_id = {str(r["id"]): r for r in (baseline_results or ())}
         if baseline_by_id:
@@ -161,10 +192,12 @@ def evaluate_gate_decision(
         cand_mrr = candidate_summary.get("mrr")
         if base_mrr is not None and cand_mrr is not None:
             mrr_delta = round(float(cand_mrr) - float(base_mrr), 4)
+            mrr_abs_drop = round(float(base_mrr) - float(cand_mrr), 4)
             deltas["mrr"] = mrr_delta
-            if float(base_mrr) - float(cand_mrr) > max_mrr_drop + 1e-9:
+            deltas["mrr_abs_drop"] = mrr_abs_drop
+            if mrr_abs_drop > max_mrr_drop + 1e-9:
                 reasons.append(
-                    f"MRR 退化超过阈值 {max_mrr_drop}: baseline={base_mrr}, candidate={cand_mrr} (delta={mrr_delta})"
+                    f"MRR 绝对降幅超过阈值 {max_mrr_drop}: baseline={base_mrr}, candidate={cand_mrr} (drop={mrr_abs_drop})"
                 )
 
     # 新增工具召回统计（仅用于报告展示，不另设额外阻断阈值）

@@ -260,6 +260,7 @@ async def test_mcp_sync_offline_rewrite_gates_and_idempotent_resync() -> None:
         uv_server.should_exit = True
         await serve_task
         async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
+            await conn.execute("DELETE FROM release_batch WHERE server_name = %s;", (server_name,))
             if created_versions:
                 await conn.execute(
                     "DELETE FROM tool_index_snapshot WHERE index_version = ANY(%s::text[]);",

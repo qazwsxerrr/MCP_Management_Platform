@@ -64,6 +64,7 @@ def _parse_roles(raw: str | None) -> list[str] | None:
 async def _run_auto_gate_and_optional_promote(
     *,
     candidate_version: str,
+    release_id: str | None = None,
     baseline: Path | None,
     extra_eval: Path | None,
     snapshot_path: Path | None,
@@ -73,16 +74,35 @@ async def _run_auto_gate_and_optional_promote(
 
     gate_report = await run_release_gate(
         index_version=candidate_version,
+        release_id=release_id,
         baseline_path=baseline,
         extra_eval_path=extra_eval,
         snapshot_path=snapshot_path or SNAPSHOT_PATH,
     )
     gate = gate_report["gate"]
-    if not gate["passed"]:
-        return False, {"candidate_version": candidate_version, "gate": gate, "promoted": None}
+    if not gate["passed"] or not gate_report.get("is_release_eligible"):
+        return False, {
+            "release_id": gate_report.get("release_id") or release_id,
+            "candidate_version": candidate_version,
+            "eval_run_id": gate_report.get("eval_run_id"),
+            "is_release_eligible": gate_report.get("is_release_eligible", False),
+            "gate": gate,
+            "promoted": None,
+        }
 
-    promoted = await promote_index_version(candidate_version) if auto_promote else None
-    return True, {"candidate_version": candidate_version, "gate": gate, "promoted": promoted}
+    promoted = (
+        await promote_index_version(candidate_version, release_id=gate_report.get("release_id") or release_id)
+        if auto_promote
+        else None
+    )
+    return True, {
+        "release_id": gate_report.get("release_id") or release_id,
+        "candidate_version": candidate_version,
+        "eval_run_id": gate_report.get("eval_run_id"),
+        "is_release_eligible": True,
+        "gate": gate,
+        "promoted": promoted,
+    }
 
 
 def main() -> None:
@@ -96,9 +116,11 @@ def main() -> None:
     parser.add_argument("--set-override", nargs=2, metavar=("TOOL_NAME", "DESCRIPTION"), help="设置平台描述覆盖并构建影子版本")
     parser.add_argument("--clear-override", metavar="TOOL_NAME", help="清除平台描述覆盖并构建影子版本")
     parser.add_argument("--base-version", default=None, help="与 --set-override/--clear-override 搭配的基线快照版本")
+    parser.add_argument("--release-id", default=None, help="指定 Release 发布批次 ID（用于覆盖调优、评测与发布）")
 
-    parser.add_argument("--promote", metavar="INDEX_VERSION", help="原子放行指定影子版本到线上数据面")
-    parser.add_argument("--rollback", nargs="?", const="", default=None, help="秒级回滚到指定版本（省略则回滚到上一版）")
+    parser.add_argument("--refresh-baseline", action="store_true", help="对当前正式版本执行全量基线评测并绑定至 PostgreSQL")
+    parser.add_argument("--promote", metavar="INDEX_VERSION", help="按 Release 门禁复核并原子放行指定候选版本到线上数据面")
+    parser.add_argument("--rollback", nargs="?", const="", default=None, help="秒级回滚到指定已发布版本（省略则回滚到上一版）")
 
     parser.add_argument("--toggle", metavar="TOOL_NAME", help="快通道（<5s）启停指定工具")
     toggle_group = parser.add_mutually_exclusive_group()
@@ -119,8 +141,15 @@ def main() -> None:
     ensure_selector_event_loop_on_windows()
 
     async def _dispatch() -> int:
+        if args.refresh_baseline:
+            from backend.control.evaluation.retrieval import SNAPSHOT_PATH, run_formal_baseline_eval
+
+            res = await run_formal_baseline_eval(snapshot_path=args.snapshot_path or SNAPSHOT_PATH)
+            print(f"[OK] formal baseline 完成: {json.dumps({k: v for k, v in res.items() if k != 'results'}, ensure_ascii=False)}")
+            return 0
+
         if args.promote:
-            res = await promote_index_version(args.promote)
+            res = await promote_index_version(args.promote, release_id=args.release_id)
             print(f"[OK] promote 完成: {json.dumps(res, ensure_ascii=False)}")
             return 0
 
@@ -141,11 +170,14 @@ def main() -> None:
                 tool_name, desc = args.set_override
             else:
                 tool_name, desc = args.clear_override, None
-            res = await stage_description_override(tool_name, desc, base_version=args.base_version)
+            res = await stage_description_override(
+                tool_name, desc, base_version=args.base_version, release_id=args.release_id, operator="cli:sync"
+            )
             print(f"[OK] override 影子快照完成: {json.dumps(res, ensure_ascii=False)}")
             if args.auto_gate:
                 passed, gate_out = await _run_auto_gate_and_optional_promote(
                     candidate_version=res["candidate_version"],
+                    release_id=res.get("release_id") or args.release_id,
                     baseline=args.baseline,
                     extra_eval=args.extra_eval,
                     snapshot_path=args.snapshot_path,
@@ -156,7 +188,7 @@ def main() -> None:
             return 0
 
         if not args.server:
-            parser.error("请指定 --server 或 --set-override / --clear-override / --promote / --rollback / --toggle")
+            parser.error("请指定 --server 或 --refresh-baseline / --set-override / --clear-override / --promote / --rollback / --toggle")
 
         roles = _parse_roles(args.roles)
 
@@ -165,6 +197,7 @@ def main() -> None:
                 if args.auto_gate and staged.get("candidate_version"):
                     passed, gate_out = await _run_auto_gate_and_optional_promote(
                         candidate_version=staged["candidate_version"],
+                        release_id=staged.get("release_id"),
                         baseline=args.baseline,
                         extra_eval=args.extra_eval,
                         snapshot_path=args.snapshot_path,
@@ -190,6 +223,8 @@ def main() -> None:
             disable_missing=args.disable_missing,
             target_roles=roles,
             export_eval_path=default_export,
+            release_id=args.release_id,
+            operator="cli:sync",
         )
         summary_for_print = {k: v for k, v in res.items() if k not in {"generated_eval_cases", "tool_details"}}
         summary_for_print["generated_eval_count"] = len(res.get("generated_eval_cases") or ())
@@ -200,6 +235,7 @@ def main() -> None:
         if args.auto_gate and res.get("candidate_version"):
             passed, gate_out = await _run_auto_gate_and_optional_promote(
                 candidate_version=res["candidate_version"],
+                release_id=res.get("release_id"),
                 baseline=args.baseline,
                 extra_eval=args.extra_eval,
                 snapshot_path=args.snapshot_path,

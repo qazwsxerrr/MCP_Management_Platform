@@ -21,6 +21,7 @@ import {
   type EvalSetMeta,
   type GateJobResult,
   type LlmTrace,
+  type ReleaseBatchDetail,
   type SnapshotItem,
 } from "@/api/governance";
 import type { JobSseEvent } from "@/api/sse";
@@ -41,6 +42,7 @@ import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 interface GateDashboardProps {
+  release?: ReleaseBatchDetail | null;
   activeIndexVersion: string | null;
   candidateVersion: string;
   onCandidateVersionChange: (ver: string) => void;
@@ -75,6 +77,7 @@ interface UnifiedCaseRow {
 }
 
 export function GateDashboard({
+  release,
   activeIndexVersion,
   candidateVersion,
   onCandidateVersionChange,
@@ -251,12 +254,15 @@ export function GateDashboard({
         tool_name: overrideToolName.trim(),
         description_override: clearOverride ? null : overrideText.trim(),
         base_version: candidateVersion || null,
+        release_id: release?.release_id ?? null,
       });
     },
     onSuccess: (res) => {
-      toast.success(`已生成待发版本 ${res.candidate_version}`);
+      toast.success(`已生成新候选 ${res.candidate_version}（旧候选评测资格已失效，需重新评测）`);
       onCandidateVersionChange(res.candidate_version);
       qc.invalidateQueries({ queryKey: ["snapshots"] });
+      qc.invalidateQueries({ queryKey: ["releases"] });
+      if (release?.release_id) qc.invalidateQueries({ queryKey: ["release", release.release_id] });
       setExpandedRowId(null);
     },
     onError: (err) => {
@@ -267,21 +273,27 @@ export function GateDashboard({
   const addedToolsCount = gateResult?.added_tools?.length ?? 0;
   const missingColdCount = Object.keys(gate?.missing_cold_start_tools ?? {}).length;
   const coveredCount = Math.max(0, addedToolsCount - missingColdCount);
-  const canPromote = Boolean(
-    gate?.passed && gateResult && gateResult.index_version === candidateVersion && !gateRunning,
-  );
+  const canPromote = release ? Boolean(release.can_promote && !gateRunning) : false;
   const hasNewerOverriddenCandidate = Boolean(
     gateResult && candidateVersion && gateResult.index_version !== candidateVersion,
   );
+  const isDebugRun = gateResult?.run_kind === "debug_sample" || gateResult?.is_release_eligible === false;
 
   const recallDelta = gate?.deltas?.recall_at_k;
   const mrrDelta = gate?.deltas?.mrr;
+  const mrrAbsDrop =
+    gate?.deltas?.mrr_abs_drop ??
+    (mrrDelta !== null && mrrDelta !== undefined ? Number((-mrrDelta).toFixed(4)) : null);
+  const effMaxMrrDrop = gate?.deltas?.max_mrr_drop ?? maxMrrDrop;
   const recallOk = recallDelta === null || recallDelta === undefined || recallDelta >= 0;
-  const mrrOk =
-    mrrDelta === null || mrrDelta === undefined || -mrrDelta <= maxMrrDrop + 1e-9;
+  const mrrOk = mrrAbsDrop === null || mrrAbsDrop <= effMaxMrrDrop + 1e-9;
   const leaks = gate?.deltas?.access_leaks ?? summary?.access_leaks ?? 0;
-  const leaksOk = leaks === 0;
+  const accessVerified = summary?.access_zero_leak_verified ?? leaks === 0;
+  const leaksOk = leaks === 0 && accessVerified;
   const coldStartOk = missingColdCount === 0;
+  const effBaseSummary = baseSummary ?? summary?.baseline_summary ?? activeBaseline?.summary ?? null;
+  const basePos = effBaseSummary?.executed_positive_cases ?? effBaseSummary?.positive_cases ?? effBaseSummary?.kinds?.positive ?? null;
+  const candPos = summary?.executed_positive_cases ?? summary?.positive_cases ?? summary?.kinds?.positive ?? null;
 
   const activeRows =
     caseTab === "regressed" ? regressedRows : caseTab === "missed" ? missedRows : allRows;
@@ -293,11 +305,11 @@ export function GateDashboard({
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-3 text-[#6A665E]">
             <span>
-              基线{" "}
+              正式基线{" "}
               <strong className="font-mono font-medium text-[#1F1E1C]">
-                {activeBaseline
-                  ? `${activeBaseline.index_version ?? activeBaseline.name} (${formatPct(activeBaseline.summary?.recall_at_k)})`
-                  : "未生成"}
+                {activeBaseline?.has_baseline
+                  ? `${activeBaseline.index_version} (${formatPct(activeBaseline.summary?.recall_at_k)} / ${basePos ?? "—"}正例)`
+                  : "缺失（需先生成正式基线）"}
               </strong>
             </span>
 
@@ -305,26 +317,32 @@ export function GateDashboard({
 
             <div className="flex items-center gap-1.5">
               <span>候选</span>
-              <NativeSelect
-                value={candidateVersion}
-                onChange={(e) => onCandidateVersionChange(e.target.value)}
-                className="h-8 min-w-52 border-[#E8CFC2] bg-[#FCF4EF] font-mono text-xs font-medium text-[#9E4420]"
-              >
-                <option value="">选择候选版本</option>
-                {snapshots.filter((s) => !s.is_active).map((s) => (
-                  <option key={s.index_version} value={s.index_version}>
-                    {formatSnapshotLabel(s)}
-                  </option>
-                ))}
-              </NativeSelect>
+              {release ? (
+                <code className="rounded bg-[#FCF4EF] px-2 py-1 font-mono text-xs font-medium text-[#9E4420]">
+                  {candidateVersion || "无"}
+                </code>
+              ) : (
+                <NativeSelect
+                  value={candidateVersion}
+                  onChange={(e) => onCandidateVersionChange(e.target.value)}
+                  className="h-8 min-w-52 border-[#E8CFC2] bg-[#FCF4EF] font-mono text-xs font-medium text-[#9E4420]"
+                >
+                  <option value="">选择候选版本</option>
+                  {snapshots.filter((s) => !s.is_active).map((s) => (
+                    <option key={s.index_version} value={s.index_version}>
+                      {formatSnapshotLabel(s)}
+                    </option>
+                  ))}
+                </NativeSelect>
+              )}
             </div>
 
             <span className="text-[#E0DBD0]">|</span>
 
             <span>
-              附加评测集{" "}
+              本批新增题{" "}
               <strong className="font-medium text-[#1F1E1C]">
-                {activeEvalSet ? `${activeEvalSet.case_count} 题` : "仅基础集"}
+                {release ? `${release.eval_cases_count} 题` : activeEvalSet ? `${activeEvalSet.case_count} 题` : "0 题"}
               </strong>
             </span>
 
@@ -433,7 +451,7 @@ export function GateDashboard({
             )}
           </div>
           <div className="mt-1 text-xs text-[#8A8479]">
-            基线 {formatPct(baseSummary?.recall_at_k)} → 候选 {formatPct(summary?.recall_at_k)}
+            基线 {formatPct(effBaseSummary?.recall_at_k)} ({basePos ?? "—"}正例/{effBaseSummary?.cases ?? "—"}题) → 候选 {formatPct(summary?.recall_at_k)} ({candPos ?? "—"}正例/{summary?.cases ?? "—"}题)
           </div>
         </div>
 
@@ -443,16 +461,14 @@ export function GateDashboard({
             <span className="text-3xl font-semibold tracking-tight text-[#1F1E1C]">
               {formatNum(summary?.mrr, 3)}
             </span>
-            {gate && mrrDelta !== null && mrrDelta !== undefined && (
+            {gate && mrrAbsDrop !== null && (
               <Badge variant={mrrOk ? "success" : "danger"}>
-                {mrrDelta < 0
-                  ? `↓ ${(Math.abs(mrrDelta) * 100).toFixed(1)}%`
-                  : `↑ ${(mrrDelta * 100).toFixed(1)}%`}
+                {mrrAbsDrop > 0 ? `降 ${mrrAbsDrop.toFixed(4)}` : `升 ${Math.abs(mrrAbsDrop).toFixed(4)}`}
               </Badge>
             )}
           </div>
           <div className="mt-1 text-xs text-[#8A8479]">
-            基线 {formatNum(baseSummary?.mrr, 3)} · 门槛 {(maxMrrDrop * 100).toFixed(0)}%
+            基线 {formatNum(effBaseSummary?.mrr, 3)} · 绝对降幅门槛 ≤ {effMaxMrrDrop.toFixed(3)}
           </div>
         </div>
 
@@ -464,9 +480,12 @@ export function GateDashboard({
             </span>
             {gate && (
               <Badge variant={leaksOk ? "success" : "danger"}>
-                {leaksOk ? "✓ 通过" : "未通过"}
+                {leaksOk ? "✓ 零泄漏" : "未通过"}
               </Badge>
             )}
+          </div>
+          <div className="mt-1 text-xs text-[#8A8479]">
+            实执权限用例 {summary?.permission_cases_executed ?? "—"} 条
           </div>
         </div>
 
@@ -663,6 +682,38 @@ export function GateDashboard({
           <ArrowUpRight className="h-3.5 w-3.5" />
         </button>
       </div>
+
+      {isDebugRun && gateResult && (
+        <div className="rounded-lg border border-[#F1DBB7] bg-[#FEF6EA] px-4 py-2.5 text-xs text-[#94540F]">
+          当前展示的评测记录为调试/非全量或未获得发布资格 ({gateResult.run_kind})，不可替代正式全量评测放行。
+          {(gateResult.ineligible_reasons ?? []).length > 0 && ` 原因：${gateResult.ineligible_reasons!.join("；")}`}
+        </div>
+      )}
+
+      {release && !release.can_promote && release.block_reasons.length > 0 && (
+        <div className="rounded-lg bg-[#FBF0EE] px-4 py-2.5 text-xs text-[#9E2A21]">
+          后端发布资格复核未通过：{release.block_reasons.join("；")}
+        </div>
+      )}
+
+      {release && release.eval_runs.length > 1 && (
+        <div className="rounded-xl border border-[#ECE8E1] bg-white p-3.5 text-xs">
+          <div className="mb-2 font-medium text-[#57524A]">本批次历次评测 ({release.eval_runs.length})</div>
+          <div className="space-y-1.5">
+            {release.eval_runs.slice(0, 5).map((r) => (
+              <div key={r.eval_run_id} className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[#57524A]">
+                <span>{r.eval_run_id} · {r.index_version} ({r.run_kind})</span>
+                <div className="flex items-center gap-2">
+                  <span>R@5={formatPct(r.summary?.recall_at_k)} MRR={formatNum(r.summary?.mrr, 3)}</span>
+                  <Badge variant={r.is_release_eligible ? "success" : r.gate?.decision === "PASS" ? "warning" : "danger"}>
+                    {r.is_release_eligible ? "可发布 PASS" : r.gate?.decision ?? "—"}
+                  </Badge>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 底部操作条 */}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

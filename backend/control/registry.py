@@ -302,6 +302,16 @@ async def delete_server_in_db(
                 raise ValueError(
                     f"服务 {name} 仍被未发布候选快照引用，请先删除对应候选快照后再注销: {cand_refs}"
                 )
+            pending_batches = await (
+                await conn.execute(
+                    "SELECT release_id FROM release_batch WHERE server_name = %s AND status IN ('syncing', 'staged');",
+                    (name,),
+                )
+            ).fetchall()
+            if pending_batches:
+                raise ValueError(
+                    f"服务 {name} 仍有未完成的发布批次引用，禁止注销: {[r['release_id'] for r in pending_batches]}"
+                )
 
             await conn.execute(
                 "DELETE FROM policy WHERE tool_name IN (SELECT tool_name FROM tool_registry WHERE server_name = %s);",
