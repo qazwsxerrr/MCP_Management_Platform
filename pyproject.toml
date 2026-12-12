@@ -10,4 +10,4 @@ requires-python = ">=3.12"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["agent*", "config*", "gateway*", "mock_fleet*", "scripts*"]
+include = ["backend*", "mock_fleet*"]

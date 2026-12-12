@@ -11,7 +11,9 @@ from typing import Iterator
 import httpx
 import pytest
 
-from config.database import ensure_selector_event_loop_on_windows
+from backend.core.database import ensure_selector_event_loop_on_windows
+from backend.core.settings import get_settings
+from backend.gateway.auth import ensure_dev_keypair
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -81,7 +83,7 @@ def _stop_service(proc: subprocess.Popen | None) -> None:
 def mock_fleet_server() -> Iterator[str]:
     """确保下游 Mock MCP 服务运行在 127.0.0.1:8002/mcp。"""
     proc, _ = _start_service_if_needed(
-        module_name="mock_fleet.mock_mcp_server",
+        module_name="mock_fleet.server",
         health_url="http://127.0.0.1:8002/health",
     )
     try:
@@ -92,10 +94,16 @@ def mock_fleet_server() -> Iterator[str]:
 
 @pytest.fixture(scope="session")
 def gateway_server(mock_fleet_server: str) -> Iterator[str]:
-    """确保无状态 MCP 网关运行在 127.0.0.1:8000/mcp（依赖 Mock MCP 已就绪）。"""
+    """确保无状态 MCP 网关运行在 127.0.0.1:8000/mcp（依赖 Mock MCP 与 JWT 密钥已就绪）。"""
     _ = mock_fleet_server
+    cfg = get_settings()
+    if cfg.jwt_private_key_path.strip() and cfg.jwt_public_key_path.strip():
+        ensure_dev_keypair(
+            cfg.resolve_project_path(cfg.jwt_private_key_path.strip()),
+            cfg.resolve_project_path(cfg.jwt_public_key_path.strip()),
+        )
     proc, _ = _start_service_if_needed(
-        module_name="gateway.app",
+        module_name="backend.gateway.app",
         health_url="http://127.0.0.1:8000/health",
     )
     try:

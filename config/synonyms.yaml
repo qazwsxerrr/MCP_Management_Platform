@@ -1,7 +1,7 @@
-# 轻量能力域别名表、单向术语/缩写映射表与停用词表
+# 轻量业务域别名表、单向术语/缩写映射表与停用词表
 # 仅用于检索期 Query 归一化、BM25 词法扩展与 category 同域温和加权，不参与 SQL 硬过滤
 
-domain_aliases:
+category_aliases:
   web:
     - web
     - webpage

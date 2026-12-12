@@ -1,6 +1,3 @@
-# 下游 MCP 服务注册清单与网关基础参数
-# 增删改或启停下游 MCP 服务仅需调整本文件并同步至 PostgreSQL mcp_server 表
-
 gateway:
   default_top_k: 5
   dense_top_k: 20
@@ -9,26 +6,33 @@ gateway:
   rrf_dense_weight: 1.0
   rrf_bm25_weight: 1.0
   rrf_top_n: 10
-  min_rerank_score: 0.020
+  min_rerank_score: 0.05
   relative_cutoff_ratio: 0.15
-  action_match_bonus: 0.25
   category_match_bonus: 0.25
   enable_mmr: true
   mmr_lambda: 0.85
+  meta_cache_ttl_sec: 60
   search_cache_ttl_sec: 60
+  enable_result_cache: true
   schema_desc_max_len: 80
   inline_enum_max_items: 10
   stripped_fields:
-    - tenant_id
-    - user_id
-    - operator_id
-    - trace_id
-
+  - tenant_id
+  - user_id
+  - operator_id
+  - trace_id
 servers:
-  - server_name: mock_fleet
-    display_name: 多来源 MCP 100 工具验证集
-    transport: streamable-http
-    url: http://127.0.0.1:8002/mcp
-    is_enabled: true
-    timeout_sec: 30
-    description: 10 个能力域、20 种模拟来源的 100 工具；来源标签仅用于模拟，统一运行于独立 Mock MCP 服务
+- server_name: mock_fleet
+  display_name: 多来源 MCP 100 工具验证集
+  transport: streamable-http
+  url: http://127.0.0.1:8002/mcp
+  is_enabled: true
+  timeout_sec: 30.0
+  description: 10 个能力域、20 种模拟来源的 100 工具；来源标签仅用于模拟，统一运行于独立 Mock MCP 服务
+- server_name: gemini_mcp
+  display_name: gemini_mcp
+  transport: streamable-http
+  url: https://gemini-mcp-gateway.suhex132.workers.dev/mcp/dev_e0ed6445e752
+  is_enabled: true
+  timeout_sec: 30.0
+  description: ''

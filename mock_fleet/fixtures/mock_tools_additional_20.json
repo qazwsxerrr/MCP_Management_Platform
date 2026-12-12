@@ -1,0 +1,1226 @@
+[
+  {
+    "tool_name": "web_page_change_watch_create",
+    "server_name": "mock_fleet",
+    "domain": "web",
+    "source_profile": "web_browser",
+    "action": "write",
+    "description": "为指定网页创建内容变更监视任务，按给定间隔检测正文变化；适合跟踪已知页面更新，单次读取正文使用网页提取工具。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "被监视的网页完整地址",
+          "minLength": 1
+        },
+        "interval_minutes": {
+          "type": "integer",
+          "description": "检查间隔，单位分钟",
+          "minimum": 5,
+          "maximum": 1440
+        }
+      },
+      "required": [
+        "url",
+        "interval_minutes"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "medium",
+    "examples": [
+      {
+        "url": "https://example.org/releases",
+        "interval_minutes": 30
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "watch_id": "watch-mock-001",
+      "status": "ACTIVE",
+      "next_check_at": "2026-12-12T09:30:00+08:00"
+    }
+  },
+  {
+    "tool_name": "web_page_change_history_get",
+    "server_name": "mock_fleet",
+    "domain": "web",
+    "source_profile": "web_browser",
+    "action": "read",
+    "description": "查询网页监视任务记录的历史内容变更及摘要；适合追踪页面更新记录，需提供监视任务 ID。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "watch_id": {
+          "type": "string",
+          "description": "网页监视任务 ID",
+          "minLength": 1
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回的历史记录条数",
+          "minimum": 1,
+          "maximum": 50
+        }
+      },
+      "required": [
+        "watch_id",
+        "limit"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "watch_id": "watch-mock-001",
+        "limit": 5
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "changes": [
+        {
+          "change_id": "change-mock-001",
+          "detected_at": "2026-12-12T09:00:00+08:00",
+          "summary": "发布说明新增一条版本记录"
+        }
+      ],
+      "total": 1
+    }
+  },
+  {
+    "tool_name": "files_checksum_compute",
+    "server_name": "mock_fleet",
+    "domain": "files",
+    "source_profile": "files_local",
+    "action": "read",
+    "description": "计算指定本地文件的 SHA-256 校验值；适合文件完整性核验与内容一致性比较，文件属性查询使用元数据工具。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "本地文件的绝对路径",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "path": "/workspace/docs/guide.md"
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "algorithm": "sha256",
+      "checksum": "8f14e45fceea167a5a36dedd4bea25438f14e45fceea167a5a36dedd4bea2543"
+    }
+  },
+  {
+    "tool_name": "files_duplicate_find",
+    "server_name": "mock_fleet",
+    "domain": "files",
+    "source_profile": "files_local",
+    "action": "read",
+    "description": "在指定目录按文件内容校验值查找完全重复的文件组；适合清理内容相同但文件名不同的副本，不进行语义近似匹配。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "description": "待扫描目录",
+          "minLength": 1
+        },
+        "recursive": {
+          "type": "boolean",
+          "description": "是否递归扫描子目录"
+        }
+      },
+      "required": [
+        "directory",
+        "recursive"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "directory": "/workspace/docs",
+        "recursive": true
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "duplicate_groups": [
+        {
+          "paths": [
+            "/workspace/docs/guide.md",
+            "/workspace/docs/guide-copy.md"
+          ],
+          "size_bytes": 2048
+        }
+      ],
+      "group_count": 1
+    }
+  },
+  {
+    "tool_name": "code_release_list",
+    "server_name": "mock_fleet",
+    "domain": "code",
+    "source_profile": "code_repository",
+    "action": "read",
+    "description": "列出代码仓库的发布版本、标签和发布说明；适合查看正式发布记录，开发分支提交历史使用提交列表工具。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "description": "代码仓库标识，格式 owner/repo",
+          "minLength": 1
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回的发布记录条数",
+          "minimum": 1,
+          "maximum": 50
+        }
+      },
+      "required": [
+        "repository",
+        "limit"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "repository": "demo/mcp-gateway",
+        "limit": 5
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "releases": [
+        {
+          "tag": "v1.2.0",
+          "name": "Tool discovery update",
+          "published_at": "2026-12-10T08:00:00Z",
+          "body": "新增混合检索能力"
+        }
+      ]
+    }
+  },
+  {
+    "tool_name": "code_repository_dependencies_get",
+    "server_name": "mock_fleet",
+    "domain": "code",
+    "source_profile": "code_repository",
+    "action": "read",
+    "description": "读取仓库依赖清单文件并返回依赖名称、版本和依赖类型；适合检查项目依赖，不安装或升级软件包。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "description": "代码仓库标识，格式 owner/repo",
+          "minLength": 1
+        },
+        "manifest_path": {
+          "type": "string",
+          "description": "仓库内依赖清单路径",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "repository",
+        "manifest_path"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "repository": "demo/mcp-gateway",
+        "manifest_path": "pyproject.toml"
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "dependencies": [
+        {
+          "name": "fastmcp",
+          "version": ">=4.2",
+          "kind": "runtime"
+        },
+        {
+          "name": "pytest",
+          "version": ">=8.3",
+          "kind": "development"
+        }
+      ]
+    }
+  },
+  {
+    "tool_name": "database_column_statistics_get",
+    "server_name": "mock_fleet",
+    "domain": "database",
+    "source_profile": "database_sql",
+    "action": "read",
+    "description": "查询数据表指定列的空值比例、不同值数量和常见取值；适合数据质量分析，字段类型与主键使用表结构查询。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "connection": {
+          "type": "string",
+          "description": "数据库连接名称",
+          "minLength": 1
+        },
+        "table": {
+          "type": "string",
+          "description": "数据表名称",
+          "minLength": 1
+        },
+        "column": {
+          "type": "string",
+          "description": "待分析列名",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "connection",
+        "table",
+        "column"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "analyst",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "connection": "analytics",
+        "table": "events",
+        "column": "event_type"
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "row_count": 120,
+      "null_count": 0,
+      "distinct_count": 3,
+      "top_values": [
+        {
+          "value": "search",
+          "count": 80
+        },
+        {
+          "value": "call",
+          "count": 30
+        },
+        {
+          "value": "describe",
+          "count": 10
+        }
+      ]
+    }
+  },
+  {
+    "tool_name": "database_query_job_status",
+    "server_name": "mock_fleet",
+    "domain": "database",
+    "source_profile": "database_warehouse",
+    "action": "read",
+    "description": "按异步查询任务 ID 获取执行状态、进度和结果引用；适合跟踪长查询任务，不提交新的 SQL 查询。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "异步数据库查询任务 ID",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "analyst",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "job_id": "query-job-mock-001"
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "job_id": "query-job-mock-001",
+      "status": "SUCCEEDED",
+      "progress_percent": 100,
+      "row_count": 120,
+      "result_ref": "mock://query-results/query-job-mock-001.json"
+    }
+  },
+  {
+    "tool_name": "knowledge_document_versions_list",
+    "server_name": "mock_fleet",
+    "domain": "knowledge",
+    "source_profile": "knowledge_index",
+    "action": "read",
+    "description": "列出知识库文档的历史版本、更新时间和修订摘要；适合确认资料版本，全量文档正文使用知识文档读取。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "document_id": {
+          "type": "string",
+          "description": "知识库文档 ID",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "document_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "document_id": "kb-doc-01"
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "versions": [
+        {
+          "version": "v2",
+          "updated_at": "2026-12-10T09:00:00Z",
+          "summary": "补充重排策略"
+        },
+        {
+          "version": "v1",
+          "updated_at": "2026-12-01T09:00:00Z",
+          "summary": "初始设计"
+        }
+      ]
+    }
+  },
+  {
+    "tool_name": "knowledge_ingest_job_status",
+    "server_name": "mock_fleet",
+    "domain": "knowledge",
+    "source_profile": "knowledge_index",
+    "action": "read",
+    "description": "查询知识文档摄取任务的解析、分块与索引进度；适合跟踪已提交的入库任务，不重复提交文档摄取。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "知识文档摄取任务 ID",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "job_id": "ingest-01"
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "job_id": "ingest-01",
+      "status": "SUCCEEDED",
+      "parsed_pages": 12,
+      "chunk_count": 36,
+      "indexed_chunks": 36,
+      "document_id": "kb-doc-new-01"
+    }
+  },
+  {
+    "tool_name": "collaboration_thread_messages_list",
+    "server_name": "mock_fleet",
+    "domain": "collaboration",
+    "source_profile": "collaboration_chat",
+    "action": "read",
+    "description": "读取协作频道指定消息线程中的回复列表；适合展开已知讨论串，跨频道关键词查找使用聊天搜索。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "channel": {
+          "type": "string",
+          "description": "协作频道名称",
+          "minLength": 1
+        },
+        "thread_id": {
+          "type": "string",
+          "description": "消息线程 ID",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "channel",
+        "thread_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "channel": "engineering",
+        "thread_id": "thread-mock-001"
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "messages": [
+        {
+          "message_id": "thread-msg-001",
+          "author": "demo-user",
+          "text": "建议先做召回评测，再发布新索引。"
+        }
+      ],
+      "has_more": false
+    }
+  },
+  {
+    "tool_name": "collaboration_email_attachments_list",
+    "server_name": "mock_fleet",
+    "domain": "collaboration",
+    "source_profile": "collaboration_mail",
+    "action": "read",
+    "description": "列出指定邮件附件的名称、类型、大小和资源引用；适合检查附件清单，不发送邮件或下载附件文件。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "description": "带附件的邮件 ID",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "message_id"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "message_id": "mail-attach-mock-001"
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "attachments": [
+        {
+          "attachment_id": "att-mock-001",
+          "filename": "review_notes.pdf",
+          "mime_type": "application/pdf",
+          "size_bytes": 4096,
+          "resource_ref": "mock://mail/att-mock-001.pdf"
+        }
+      ]
+    }
+  },
+  {
+    "tool_name": "calendar_event_reschedule",
+    "server_name": "mock_fleet",
+    "domain": "calendar",
+    "source_profile": "calendar_events",
+    "action": "write",
+    "description": "修改已有日历事件的开始和结束时间并保留事件身份；适合会议改期，新建会议使用事件创建工具。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "description": "待改期的事件 ID",
+          "minLength": 1
+        },
+        "start": {
+          "type": "string",
+          "description": "新的开始时间，含时区偏移的 ISO 8601 格式",
+          "minLength": 1
+        },
+        "end": {
+          "type": "string",
+          "description": "新的结束时间，含时区偏移的 ISO 8601 格式",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "event_id",
+        "start",
+        "end"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "medium",
+    "examples": [
+      {
+        "event_id": "event-01",
+        "start": "2026-12-12T14:00:00+08:00",
+        "end": "2026-12-12T15:00:00+08:00"
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "event_id": "event-01",
+      "status": "RESCHEDULED",
+      "revision": "mock-event-r2"
+    }
+  },
+  {
+    "tool_name": "calendar_recurrence_preview",
+    "server_name": "mock_fleet",
+    "domain": "calendar",
+    "source_profile": "calendar_events",
+    "action": "read",
+    "description": "根据起始时间和 RRULE 规则预览后续重复日程时间点；适合检查周期会议安排，不创建或修改日历事件。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "start": {
+          "type": "string",
+          "description": "规则起始时间，含时区偏移的 ISO 8601 格式",
+          "minLength": 1
+        },
+        "rrule": {
+          "type": "string",
+          "description": "RFC 5545 RRULE 规则文本",
+          "minLength": 1
+        },
+        "count": {
+          "type": "integer",
+          "description": "预览的时间点数量",
+          "minimum": 1,
+          "maximum": 20
+        }
+      },
+      "required": [
+        "start",
+        "rrule",
+        "count"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "start": "2026-12-12T09:00:00+08:00",
+        "rrule": "FREQ=WEEKLY;BYDAY=MO",
+        "count": 3
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "occurrences": [
+        "2026-12-14T09:00:00+08:00",
+        "2026-12-21T09:00:00+08:00",
+        "2026-12-28T09:00:00+08:00"
+      ]
+    }
+  },
+  {
+    "tool_name": "media_pdf_table_extract",
+    "server_name": "mock_fleet",
+    "domain": "media",
+    "source_profile": "media_images",
+    "action": "read",
+    "description": "从 PDF 指定页提取表格单元格、表头和行列结构；适合结构化表格读取，整页文字转录使用 OCR。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "pdf_ref": {
+          "type": "string",
+          "description": "PDF 资源引用",
+          "minLength": 1
+        },
+        "page_number": {
+          "type": "integer",
+          "description": "页码，从 1 开始",
+          "minimum": 1,
+          "maximum": 500
+        }
+      },
+      "required": [
+        "pdf_ref",
+        "page_number"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "pdf_ref": "mock://reports/latency.pdf",
+        "page_number": 1
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "tables": [
+        {
+          "table_index": 0,
+          "headers": [
+            "指标",
+            "数值"
+          ],
+          "rows": [
+            [
+              "P95 延迟",
+              "120ms"
+            ],
+            [
+              "成功率",
+              "99.9%"
+            ]
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "tool_name": "media_video_keyframes_extract",
+    "server_name": "mock_fleet",
+    "domain": "media",
+    "source_profile": "media_av",
+    "action": "read",
+    "description": "按时间间隔提取视频关键帧并返回时间戳和图片引用；适合快速浏览视频内容，语音字幕使用视频转录。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "video_ref": {
+          "type": "string",
+          "description": "视频资源引用",
+          "minLength": 1
+        },
+        "interval_seconds": {
+          "type": "integer",
+          "description": "取帧间隔秒数",
+          "minimum": 1,
+          "maximum": 600
+        },
+        "max_frames": {
+          "type": "integer",
+          "description": "最多提取的帧数",
+          "minimum": 1,
+          "maximum": 50
+        }
+      },
+      "required": [
+        "video_ref",
+        "interval_seconds",
+        "max_frames"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "video_ref": "mock://videos/demo.mp4",
+        "interval_seconds": 10,
+        "max_frames": 3
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "frames": [
+        {
+          "timestamp_seconds": 0,
+          "image_ref": "mock://frames/demo-000.png"
+        },
+        {
+          "timestamp_seconds": 10,
+          "image_ref": "mock://frames/demo-010.png"
+        },
+        {
+          "timestamp_seconds": 20,
+          "image_ref": "mock://frames/demo-020.png"
+        }
+      ]
+    }
+  },
+  {
+    "tool_name": "geo_timezone_lookup",
+    "server_name": "mock_fleet",
+    "domain": "geo",
+    "source_profile": "geo_places",
+    "action": "read",
+    "description": "按经纬度查询 IANA 时区名称和标准 UTC 偏移；适合跨地域日程时间换算，坐标对应街道地址使用逆地理编码。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "latitude": {
+          "type": "number",
+          "description": "纬度",
+          "minimum": -90,
+          "maximum": 90
+        },
+        "longitude": {
+          "type": "number",
+          "description": "经度",
+          "minimum": -180,
+          "maximum": 180
+        }
+      },
+      "required": [
+        "latitude",
+        "longitude"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "latitude": 22.5431,
+        "longitude": 114.0579
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "timezone": "Asia/Shanghai",
+      "utc_offset_minutes": 480
+    }
+  },
+  {
+    "tool_name": "geo_route_walking",
+    "server_name": "mock_fleet",
+    "domain": "geo",
+    "source_profile": "geo_routes",
+    "action": "read",
+    "description": "规划起终点之间的步行路线、距离和预计耗时；适合步行出行，驾车和公交分别使用对应路线工具。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "origin": {
+          "type": "string",
+          "description": "步行路线起点",
+          "minLength": 1
+        },
+        "destination": {
+          "type": "string",
+          "description": "步行路线终点",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "origin",
+        "destination"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "origin": "深圳市民中心",
+        "destination": "深圳图书馆"
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "mode": "walking",
+      "distance_meters": 650,
+      "duration_minutes": 10,
+      "steps": [
+        "沿公共步行通道向西步行",
+        "到达图书馆入口"
+      ]
+    }
+  },
+  {
+    "tool_name": "ops_feature_flags_list",
+    "server_name": "mock_fleet",
+    "domain": "ops",
+    "source_profile": "ops_runtime",
+    "action": "read",
+    "description": "列出服务的功能开关名称、启用状态和配置版本；适合检查功能发布状态，修改开关使用功能开关设置工具。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "service": {
+          "type": "string",
+          "description": "服务名称",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "service"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "common",
+      "ops",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "low",
+    "examples": [
+      {
+        "service": "search-api"
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "flags": [
+        {
+          "name": "hybrid_search",
+          "enabled": true
+        },
+        {
+          "name": "rerank_enabled",
+          "enabled": true
+        }
+      ],
+      "revision": "mock-flags-r1"
+    }
+  },
+  {
+    "tool_name": "ops_feature_flag_set",
+    "server_name": "mock_fleet",
+    "domain": "ops",
+    "source_profile": "ops_runtime",
+    "action": "write",
+    "description": "设置指定服务的单个功能开关启用状态并返回新版本；适合运维发布控制，需要 ops 角色，不重启服务。",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "description": "调用参数",
+      "properties": {
+        "service": {
+          "type": "string",
+          "description": "服务名称",
+          "minLength": 1
+        },
+        "flag_name": {
+          "type": "string",
+          "description": "功能开关名称",
+          "minLength": 1
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "目标启用状态"
+        }
+      },
+      "required": [
+        "service",
+        "flag_name",
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "roles": [
+      "ops",
+      "admin"
+    ],
+    "tenant_ids": [],
+    "risk_level": "high",
+    "examples": [
+      {
+        "service": "search-api",
+        "flag_name": "hybrid_search",
+        "enabled": true
+      }
+    ],
+    "constraints": [
+      "显式模拟工具：仅返回固定测试数据，不访问外部系统，不产生真实副作用。"
+    ],
+    "confused_with": [],
+    "schema_version": "2.0.0",
+    "cacheable": false,
+    "cache_ttl_sec": 0,
+    "is_enabled": true,
+    "mock_behavior": "success",
+    "mock_response": {
+      "status": "UPDATED",
+      "revision": "mock-flags-r2"
+    }
+  }
+]

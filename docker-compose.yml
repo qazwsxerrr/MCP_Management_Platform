@@ -1,5 +1,23 @@
-# PostgreSQL 由公共基建栈 D:\ai_code\ai-infra (ai-postgres) 统一提供
-# 本项目仅保留专属纯缓存 Redis（LRU 淘汰策略，与 RAG 的持久化队列 Redis 隔离）
+# PostgreSQL (ai-postgres) 与统一模型网关 (ai-litellm) 由公共基建栈 D:\ai_code\ai-infra 提供（共享 ai-infra-net）
+# 本项目通过 Docker Compose 统一编排：
+#   1. mcp-redis       (:6379) — 专属纯缓存 Redis（LRU 淘汰策略）
+#   2. mcp-platform    (:8000) — 4 合 1 统一平台（前端静态页 + /api/* + LangGraph + FastMCP /mcp）
+#   3. mcp-mock-fleet  (:8002) — 独立下游 100 工具 Mock MCP 容器（共享 Pod 网络，与宿主机共用 127.0.0.1:8002）
+#   4. mcp-demo        (:8003) — 可选 20 工具附加演示 MCP（docker compose --profile demo up -d 按需拉起）
+
+x-app-common: &app-common
+  image: mcp-management-platform:local
+  restart: unless-stopped
+  env_file:
+    - .env
+  volumes:
+    - ./backend:/app/backend
+    - ./mock_fleet:/app/mock_fleet
+    - ./config:/app/config
+    - ./.cache:/app/.cache
+    - ./.langgraph_api:/app/.langgraph_api
+    - ./logs:/app/logs
+
 services:
   mcp-redis:
     image: redis:7-alpine
@@ -17,6 +35,99 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  mcp-platform:
+    <<: *app-common
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mcp-platform
+    command: ["python", "-m", "backend.cli.dev", "--no-mock", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      - DATABASE_HOST_OVERRIDE=ai-postgres
+      - REDIS_URL=redis://mcp-redis:6379/0
+      - GATEWAY_HOST=0.0.0.0
+      - GATEWAY_PORT=8000
+      - GATEWAY_MCP_URL=http://127.0.0.1:8000/mcp
+      - MOCK_MCP_URL=http://127.0.0.1:8002/mcp
+    ports:
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:8002:8002"
+      - "127.0.0.1:8003:8003"
+    networks:
+      - mcp-internal
+      - ai-infra-net
+    depends_on:
+      mcp-redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8000/ok', timeout=3).status == 200 and urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  mcp-mock-fleet:
+    <<: *app-common
+    pull_policy: never
+    container_name: mcp-mock-fleet
+    command: ["python", "-m", "mock_fleet.server", "--host", "0.0.0.0", "--port", "8002"]
+    network_mode: "service:mcp-platform"
+    depends_on:
+      mcp-platform:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=3).status == 200",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  mcp-demo:
+    <<: *app-common
+    pull_policy: never
+    profiles: ["demo"]
+    container_name: mcp-demo
+    command:
+      [
+        "python",
+        "-m",
+        "mock_fleet.server",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8003",
+        "--data",
+        "/app/mock_fleet/fixtures/mock_tools_additional_20.json",
+      ]
+    network_mode: "service:mcp-platform"
+    depends_on:
+      mcp-platform:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=3).status == 200",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
 
 volumes:
   mcp_redisdata:

@@ -1,0 +1,213 @@
+# MCP Management Platform
+
+面向多来源工具的无状态 **MCP 管理平台**：将海量下游 MCP 工具收敛为固定 3 个网关工具（`search_tools` / `describe_tool` / `call_tool`）+ 权威审批元数据资源（`gateway://tools/approval`），提供混合检索重排、RBAC 权限隔离、三层缓存、影子快照与发布门禁、人工审批流式对话与可视化治理工作台。
+
+---
+
+## 核心能力
+
+- **无状态 FastMCP 网关（`/mcp`）**：对外固定暴露 `search_tools`、`describe_tool`、`call_tool` 与已鉴权资源 `gateway://tools/approval`，结合 JWT 验签与带外 `_meta` 上下文透传，彻底隔离业务入参与身份字段。
+- **混合检索与精排**：PostgreSQL (`pgvector`) 稠密检索 + BM25 稀疏检索 + RRF 融合 + 在线 Cross-Encoder Rerank + MMR 去重，配合渐进式 Schema 披露降低上下文 Token 占用。
+- **三层缓存与实时失效**：① 元数据缓存、② 检索结果缓存（绑定版本指针）、③ 显式白名单结果缓存与写后实体标签失效；基于 Redis 版本号与 Pub/Sub 秒级广播权限和索引变更。
+- **统一接入治理与影子发布**：所有新接入/变更 MCP 工具统一执行规则质检、离线 LLM 描述整理与分类、影子快照隔离构建、冷启动/基线回归评测门禁、原子切流发布与秒级回滚。
+- **对话运行时与人工审批（HITL）**：基于 LangChain `create_agent` + `MCPAdapter` + `HumanInTheLoopMiddleware` 与 LangGraph Agent Server 原生托管线程、流式回复与显式 `require_approval` 敏感工具挂起/批准/拒绝。
+- **2 端口极简本地架构**：通过官方 `langgraph.json` (`http.app`) + `FastMCP.http_app` + Starlette `StaticFiles` 原生组合，将前端、控制面 API、对话运行时与 MCP 网关 **4 合 1 收敛至 `:8000`**，仅保留下游被测 Mock MCP 独立运行于 `:8002`。
+
+---
+
+## 运行架构（2 端口）
+
+```text
+浏览器 / MCP 客户端
+        │
+        ▼
+┌──────────────────────────────────────────────────────────┐
+│  统一平台入口  http://127.0.0.1:8000  (单进程 4 合 1)     │
+│  ├─ / · /governance · /chat · /tools · /snapshots · /logs │  前端工作台 (frontend/dist)
+│  ├─ /api/*                                                │  控制面治理与追踪 (backend/api)
+│  ├─ /threads · /runs · /assistants · /ok · /docs          │  对话运行时 (LangGraph Server)
+│  └─ /mcp · /health · /v1/servers                          │  无状态 MCP 网关 (FastMCP)
+└───────────────────────┬──────────────────────────────────┘
+                        │  官方 MCP Streamable HTTP + 带外 _meta
+                        ▼
+┌──────────────────────────────────────────────────────────┐
+│  独立下游被测服务  http://127.0.0.1:8002/mcp              │  100 工具 Mock MCP 舰队 (mock_fleet)
+└──────────────────────────────────────────────────────────┘
+                        │
+        ┌───────────────┴───────────────┐
+        ▼                               ▼
+  PostgreSQL 16 + pgvector (:5432)   Redis LRU (:6379)
+```
+
+---
+
+## 目录结构
+
+```text
+MCP_Management_Platform/
+├── backend/                 # 平台后端 Python 代码（严格单向分层：core → gateway → agent → eval → api → cli）
+│   ├── core/                # 配置加载、日志、PG/Redis 连接、核心五表 DDL (schema.py)、服务注册表
+│   ├── gateway/             # 无状态 FastMCP 网关、检索、重排、缓存、RBAC 策略、路由、接入治理与热更新
+│   ├── agent/               # LangGraph 智能体编排工厂 (graph.py) 与本地命令行入口 (cli.py)
+│   ├── eval/                # 端到端检索评测、快照回放与发布门禁核心 (retrieval.py)
+│   ├── api/                 # 控制面 REST/SSE 路由、异步任务、4 合 1 统一应用装配 (app.py / unified_app.py)
+│   └── cli/                 # 运维与开发命令入口：dev.py（一键启动）、seed.py（初始化入库）、sync.py（同步/发布）
+├── frontend/                # React + TypeScript + Vite 管理工作台（构建产物位于 frontend/dist）
+├── mock_fleet/              # 独立下游被测 Mock MCP 服务（与网关保持真实网络/协议边界）
+│   ├── server.py            # FastMCP 100 工具下游服务入口 (:8002)
+│   ├── generator.py         # 100 工具定义与 211 条评测集生成器
+│   └── fixtures/            # mock_tools_data.json / mock_tools_eval.json / mock_tools_additional_20.json
+├── config/                  # 纯 YAML 运行配置（mcp_servers.yaml、synonyms.yaml）
+├── tests/                   # 单元测试、集成测试与单端口全链路端到端测试
+├── docs/                    # 架构设计、分阶段方案、子系统文档与评测指南
+├── Dockerfile               # 多阶段镜像（Stage 1 构建 frontend/dist，Stage 2 运行后端与 Mock）
+├── docker-compose.yml       # Docker Compose 统一编排（mcp-redis + mcp-platform + mcp-mock-fleet + 可选 mcp-demo）
+├── langgraph.json           # LangGraph Agent Server 图与统一 HTTP 应用挂载配置
+├── pyproject.toml           # Python 包定义（backend + mock_fleet）
+└── requirements.txt         # Python 依赖清单
+```
+
+---
+
+## 快速开始
+
+### 方式 A：Docker Compose 一键部署（推荐）
+
+前提：已运行公共基建网络 `ai-infra-net` 下的 `ai-postgres`（PG 16 + pgvector），并已将 `.env.example` 复制为 `.env` 填入真实模型与数据库配置。
+
+```powershell
+# 1. 构建镜像并一键拉起全部容器（mcp-redis :6379 + mcp-platform :8000 + mcp-mock-fleet :8002）
+docker compose up -d --build
+
+# 2. 首次初始化数据库表、100 工具向量索引与默认策略（若库已初始化可跳过）
+docker compose exec mcp-platform python -m backend.cli.seed
+
+# 3. 查看容器健康态与日志
+docker compose ps
+docker compose logs -f mcp-platform
+```
+
+启动后直接打开 <http://127.0.0.1:8000> 即可使用全部功能：
+- **`mcp-platform`（`:8000`）**：4 合 1 统一平台，自动通过 `DATABASE_HOST_OVERRIDE=ai-postgres` 与 `REDIS_URL=redis://mcp-redis:6379/0` 连接容器内基建，不改动宿主机 `.env`。
+- **`mcp-mock-fleet`（`:8002`）**：独立容器、独立进程，通过 `network_mode: "service:mcp-platform"` 共享 Pod 网络，使 `http://127.0.0.1:8002/mcp` 在容器内与宿主机 `pytest` 下同时可用、互不冲突。
+- **数据与代码卷映射**：默认挂载 `./backend`、`./mock_fleet`、`./config`、`./.cache`、`./.langgraph_api`、`./logs`；改完 Python 代码后执行 `docker compose restart mcp-platform` 即可生效，无需重建镜像（修改前端需重建镜像或临时用 Vite HMR）。
+
+常用 Docker 运维命令：
+```powershell
+# 按需拉起 20 工具附加演示 MCP (:8003)
+docker compose --profile demo up -d
+
+# 仅重启统一平台 / 一键全停
+docker compose restart mcp-platform
+docker compose down
+```
+
+---
+
+### 方式 B：宿主机本地启动（Python 3.12 + Node 20+）
+
+#### 1. 环境准备与安装
+
+```powershell
+# 1. 复制环境变量模板并填入真实数据库、Redis 与模型配置
+Copy-Item .env.example .env
+
+# 2. 创建虚拟环境并安装后端依赖（含可编辑安装）
+python -m venv .venv
+.venv\Scripts\pip.exe install -r requirements.txt
+.venv\Scripts\pip.exe install -e . --no-deps --no-build-isolation
+
+# 3. 仅启动专属缓存 Redis 容器
+docker compose up -d mcp-redis
+
+# 4. 构建前端静态产物（由 :8000 统一平台直接托管）
+cd frontend
+npm install
+npm run build
+cd ..
+
+# 5. 初始化数据库五表、100 工具向量索引、默认角色策略与基线快照
+.venv\Scripts\python.exe -m backend.cli.seed
+```
+
+#### 2. 本地一键启动（2 端口）
+
+```powershell
+.venv\Scripts\python.exe -m backend.cli.dev
+```
+
+启动后自动拉起 2 个端口，按一次 `Ctrl+C` 全部停止：
+- **统一平台工作台**：<http://127.0.0.1:8000>（同端口提供前端、`/api/*`、LangGraph `/docs` 与 MCP 网关 `/mcp`）
+- **下游 Mock MCP 舰队**：`http://127.0.0.1:8002/mcp`
+
+常用参数：
+```powershell
+# 演示导入新 MCP 时，顺手多拉起一个 20 工具附加演示服务 (:8003)
+.venv\Scripts\python.exe -m backend.cli.dev --with-demo-mcp
+
+# 指定自定义端口或不自动拉起 Mock 服务
+.venv\Scripts\python.exe -m backend.cli.dev --port 8010 --no-mock
+```
+
+> **前端 UI 热更新开发**：无论采用 Docker 还是本地启动，平时均无需启动 Vite；仅在修改 `frontend/src` 需要 HMR 时，额外运行 `cd frontend && npm run dev`（访问 <http://127.0.0.1:5173>，已自动代理 `/api` 与 `/lg-api` 至 `127.0.0.1:8000`）。
+
+---
+
+## 常用命令
+
+### 运维与工具同步
+
+```powershell
+# 重新生成 Mock 工具夹具与评测集
+.venv\Scripts\python.exe -m mock_fleet.generator
+
+# 独立启动下游 Mock MCP (:8002)
+.venv\Scripts\python.exe -m mock_fleet.server
+
+# 独立启动无状态 FastMCP 网关 (:8000) 或独立控制面 API (:8005)
+.venv\Scripts\python.exe -m backend.gateway.app
+.venv\Scripts\python.exe -m backend.api.app
+
+# 拉取指定下游服务并构建隔离影子快照 / 放行 / 回滚 / 快通道启停
+.venv\Scripts\python.exe -m backend.cli.sync --server mock_fleet
+.venv\Scripts\python.exe -m backend.cli.sync --promote <index_version>
+.venv\Scripts\python.exe -m backend.cli.sync --rollback
+.venv\Scripts\python.exe -m backend.cli.sync --toggle files_write_text --disable
+```
+
+### 检索评测
+
+```powershell
+# 阶段 1：真实 LLM 端到端在线评测并冻结入参快照
+.venv\Scripts\python.exe -m backend.eval.retrieval --concurrency 4
+
+# 阶段 2：复用快照快速回放调参（不消耗上层 LLM Token）
+.venv\Scripts\python.exe -m backend.eval.retrieval --mode replay --concurrency 6
+```
+
+详见 [docs/evaluation_guide.md](docs/evaluation_guide.md)。
+
+### 自动化测试
+
+```powershell
+# 校验 LangGraph 配置
+.venv\Scripts\langgraph.exe validate
+
+# 运行全部非 LLM 单元测试与集成测试
+.venv\Scripts\pytest.exe -m "not llm" -q
+
+# 运行单端口 4 合 1 端到端测试（含真实 LLM 与 HITL 审批）
+.venv\Scripts\pytest.exe tests\test_web_api.py -k "test_unified" -v
+
+# 运行全部含真实 LLM 的治理、热更新与对话集成测试
+.venv\Scripts\pytest.exe tests\test_hot_reload_gate.py tests\test_third_party_onboarding.py tests\test_web_api.py tests\test_agent_e2e.py -v
+```
+
+---
+
+## 文档导航
+
+- 总体架构设计：[docs/plan/MCP管理平台架构设计.md](docs/plan/MCP管理平台架构设计.md)
+- 核心子系统方案：[docs/subsystems/00_总览与联动关系.md](docs/subsystems/00_总览与联动关系.md)
+- 分阶段落地记录：[docs/phase/](docs/phase/)
+- 检索评测与回放指南：[docs/evaluation_guide.md](docs/evaluation_guide.md)

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://langgra.ph/schema.json",
+  "dependencies": ["."],
+  "graphs": {
+    "mcp_agent": "./backend/agent/graph.py:make_graph"
+  },
+  "http": {
+    "app": "./backend/api/unified_app.py:app",
+    "disable_mcp": true,
+    "disable_ui": true,
+    "cors": {
+      "allow_origins": [
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173"
+      ],
+      "allow_credentials": true,
+      "allow_methods": ["*"],
+      "allow_headers": ["*"]
+    }
+  },
+  "env": ".env"
+}

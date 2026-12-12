@@ -7,28 +7,36 @@ import httpx
 import psycopg
 import pytest
 from fastmcp import Client
+from fastmcp.client.auth import BearerAuth
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
+from fastmcp.server.auth.providers.jwt import RSAKeyPair
 from psycopg.rows import dict_row
 
-from agent.graph import create_gateway_adapter
-from config.database import bump_registry_version, create_redis_client
-from config.settings import get_settings
+from backend.agent.graph import create_gateway_adapter
+from backend.core.database import bump_perm_version, bump_registry_version, create_redis_client
+from backend.core.settings import get_settings
+from backend.gateway.auth import (
+    TEST_USER_PROFILES,
+    GatewayJWTVerifier,
+    issue_access_token,
+    issue_profile_token,
+    revoke_jwt,
+)
+from backend.gateway.policy import evaluate_effective_permissions
 
-pytestmark = pytest.mark.integration
 
-
-def _make_gateway_client(url, *, roles="common", tenant_id="t_demo", trace_id=None):
+def _make_gateway_client(url, *, profile="common", roles=None, user_id=None, trace_id=None):
+    preset = TEST_USER_PROFILES[profile]
+    eff_user = user_id or preset["user_id"]
+    eff_roles = list(roles) if roles is not None else list(preset["roles"])
+    token = issue_access_token(user_id=eff_user, roles=eff_roles)
     return Client(
         StreamableHttpTransport(
             url=url,
-            headers={
-                "X-Tenant-Id": tenant_id,
-                "X-User-Id": "u_test",
-                "X-User-Roles": roles,
-                "X-Trace-Id": trace_id or f"tr_test_{uuid.uuid4().hex[:8]}",
-            },
+            headers={"X-Trace-Id": trace_id or f"tr_test_{uuid.uuid4().hex[:8]}"},
         ),
+        auth=BearerAuth(token),
         timeout=30.0,
     )
 
@@ -43,6 +51,7 @@ def _ranked_names(payload):
     return [i["tool_name"] for i in items]
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_gateway_http_endpoints_and_fixed_three_tools_contract(gateway_server):
     async with httpx.AsyncClient(timeout=10) as client:
@@ -79,8 +88,7 @@ async def test_gateway_http_endpoints_and_fixed_three_tools_contract(gateway_ser
 
     # 验证官方 langchain.mcp.MCPAdapter 动态拉取与网关定义一致
     async with create_gateway_adapter(
-        tenant_id="t_demo",
-        user_id="u_test",
+        user_id="u_common",
         roles=["common"],
         trace_id=f"tr_adapter_{uuid.uuid4().hex[:8]}",
         gateway_url=gateway_server,
@@ -90,7 +98,15 @@ async def test_gateway_http_endpoints_and_fixed_three_tools_contract(gateway_ser
         for lc_tool in lc_tools:
             assert lc_tool.description == by_name[lc_tool.name].description
 
+        # 验证已鉴权 MCP Resource 返回当前身份可见工具的权威审批元数据，且不泄漏无权工具
+        approval_res = await adapter.client.read_resource("gateway://tools/approval")
+        approval_meta = json.loads("".join(getattr(c, "text", "") or "" for c in approval_res))
+        assert approval_meta["files_read_text"]["require_approval"] is False
+        assert approval_meta["files_write_text"]["require_approval"] is True
+        assert "ops_service_restart" not in approval_meta
 
+
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_gateway_search_describe_call_diagnostics_and_trace_continuity(gateway_server):
     trace = f"tr_flow_{uuid.uuid4().hex[:8]}"
@@ -136,7 +152,7 @@ async def test_gateway_search_describe_call_diagnostics_and_trace_continuity(gat
         assert call["data"]["status"] == "WRITTEN"
         assert call["data"]["mock"] is True
         audit = call["data"]["_runtime_audit"]
-        assert audit["meta_context"] == {"tenant_id": "t_demo", "user_id": "u_test", "trace_id": trace}
+        assert audit["meta_context"] == {"tenant_id": "t_demo", "user_id": "u_common", "trace_id": trace}
         assert "tenant_id" not in audit["received_arg_keys"]
 
     async with await psycopg.AsyncConnection.connect(get_settings().database_url, row_factory=dict_row) as conn:
@@ -154,6 +170,7 @@ async def test_gateway_search_describe_call_diagnostics_and_trace_continuity(gat
     assert "diagnostics" in search_summary
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_hybrid_rerank_category_robustness_and_redis_cache_invalidation(gateway_server):
     # 1. category 传中文别名 / 拼写偏差 / 误传易混相邻域时均不误杀正确工具
@@ -161,7 +178,7 @@ async def test_hybrid_rerank_category_robustness_and_redis_cache_invalidation(ga
         cn_cat = (
             await client.call_tool(
                 "search_tools",
-                {"task": "打开本地 guide.md 查看内容", "entity": "本地文件", "action": "read", "category": "文件"},
+                {"task": "打开并读取本地文本文件内容", "entity": "本地文件", "action": "read", "category": "文件"},
                 raise_on_error=True,
             )
         ).data
@@ -170,7 +187,7 @@ async def test_hybrid_rerank_category_robustness_and_redis_cache_invalidation(ga
         wrong_neighbor = (
             await client.call_tool(
                 "search_tools",
-                {"task": "检索项目知识库里的架构设计文档", "entity": "知识库文档", "action": "read", "category": "files"},
+                {"task": "在知识库中检索文档内容", "entity": "知识库文档", "action": "read", "category": "files"},
                 raise_on_error=True,
             )
         ).data
@@ -223,6 +240,7 @@ async def test_hybrid_rerank_category_robustness_and_redis_cache_invalidation(ga
     assert logs[trace_3]["cache_hit"] is False
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_rbac_tenant_validation_and_empty_recall(gateway_server):
     async with _make_gateway_client(gateway_server) as client:
@@ -258,7 +276,7 @@ async def test_rbac_tenant_validation_and_empty_recall(gateway_server):
             )
         ).data
         assert empty["empty_recall"] is True
-        assert len(empty["available_domains"]) >= 1
+        assert len(empty["available_categories"]) >= 1
 
         # action 仅作温和加权；取消日程传 delete，工具实际 action=write 仍能召回
         cancel = (
@@ -269,7 +287,7 @@ async def test_rbac_tenant_validation_and_empty_recall(gateway_server):
         ).data
         assert "calendar_event_cancel" in _names(cancel)
 
-    async with _make_gateway_client(gateway_server, roles="ops") as client:
+    async with _make_gateway_client(gateway_server, profile="admin") as client:
         success = (
             await client.call_tool(
                 "call_tool",
@@ -279,23 +297,33 @@ async def test_rbac_tenant_validation_and_empty_recall(gateway_server):
         assert success["ok"] is True
         assert success["data"]["status"] == "RESTARTED"
 
-    async with _make_gateway_client(gateway_server, tenant_id="t_other") as client:
-        hidden = (
+    async with _make_gateway_client(gateway_server, profile="analyst") as client:
+        ok_query = (
             await client.call_tool(
                 "call_tool",
-                {"tool_name": "knowledge_private_search", "args": {"query": "项目方案"}},
+                {"tool_name": "database_query_readonly", "args": {"connection": "main", "sql": "SELECT 1"}},
             )
         ).data
-        assert hidden["error_type"] == "forbidden"
+        assert ok_query["ok"] is True
+        denied_ops = (
+            await client.call_tool(
+                "call_tool",
+                {"tool_name": "ops_service_restart", "args": {"service": "search-api", "environment": "staging"}},
+            )
+        ).data
+        assert denied_ops["error_type"] == "forbidden"
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_tool_toggle_and_downstream_error_are_visible(gateway_server):
     settings = get_settings()
+    redis_client = await create_redis_client()
     async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
         await conn.execute("UPDATE tool_registry SET is_enabled = FALSE WHERE tool_name = 'files_write_text'")
         await conn.commit()
     try:
+        await bump_registry_version(redis_client)
         async with _make_gateway_client(gateway_server) as client:
             result = (
                 await client.call_tool(
@@ -308,8 +336,10 @@ async def test_tool_toggle_and_downstream_error_are_visible(gateway_server):
         async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
             await conn.execute("UPDATE tool_registry SET is_enabled = TRUE WHERE tool_name = 'files_write_text'")
             await conn.commit()
+        await bump_registry_version(redis_client)
+        await redis_client.aclose()
 
-    async with _make_gateway_client(gateway_server, roles="ops") as client:
+    async with _make_gateway_client(gateway_server, profile="admin") as client:
         with pytest.raises(ToolError, match="MOCK_DOWNSTREAM_UNAVAILABLE"):
             await client.call_tool(
                 "call_tool",
@@ -318,6 +348,7 @@ async def test_tool_toggle_and_downstream_error_are_visible(gateway_server):
             )
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_describe_tool_accepts_stringified_sections_and_rejects_invalid(gateway_server):
     async with _make_gateway_client(gateway_server) as client:
@@ -374,3 +405,152 @@ async def test_describe_tool_accepts_stringified_sections_and_rejects_invalid(ga
                     {"tool_name": "files_share_link_create", "sections": bad_val},
                     raise_on_error=True,
                 )
+
+
+def test_policy_visibility_roles_and_deny_precedence() -> None:
+    enabled = {
+        "web_search": "web",
+        "database_query_readonly": "database",
+        "ops_service_restart": "ops",
+    }
+    policies = [
+        {"subject_type": "role", "subject_id": "common", "tool_name": "web_search", "effect": "allow"},
+        {"subject_type": "role", "subject_id": "analyst", "tool_name": "database:*", "effect": "allow"},
+        {"subject_type": "role", "subject_id": "admin", "tool_name": "*", "effect": "allow"},
+    ]
+
+    p_common = evaluate_effective_permissions(enabled, policies, user_id="u_common", roles=["common"])
+    p_analyst = evaluate_effective_permissions(enabled, policies, user_id="u_analyst", roles=["common", "analyst"])
+    p_admin = evaluate_effective_permissions(enabled, policies, user_id="u_admin", roles=["admin"])
+
+    assert p_common.visible_tools == frozenset({"web_search"})
+    assert p_analyst.visible_tools == frozenset({"web_search", "database_query_readonly"})
+    assert p_admin.visible_tools == frozenset(enabled.keys())
+    assert len({p_common.visible_tools_hash, p_analyst.visible_tools_hash, p_admin.visible_tools_hash}) == 3
+
+    p_denied = evaluate_effective_permissions(
+        enabled,
+        [*policies, {"subject_type": "user", "subject_id": "u_analyst", "tool_name": "database_query_readonly", "effect": "deny"}],
+        user_id="u_analyst",
+        roles=["common", "analyst"],
+    )
+    assert "database_query_readonly" not in p_denied.visible_tools
+
+
+@pytest.mark.asyncio
+async def test_jwt_verifier_rejects_tampered_expired_and_missing_claims() -> None:
+    pair, other_pair = RSAKeyPair.generate(), RSAKeyPair.generate()
+    verifier = GatewayJWTVerifier(
+        public_key=pair.public_key,
+        issuer="mcp-management-platform",
+        audience="mcp-gateway",
+        algorithm="RS256",
+    )
+    valid_tok = pair.create_token(
+        subject="u_common",
+        issuer="mcp-management-platform",
+        audience="mcp-gateway",
+        expires_in_seconds=300,
+        additional_claims={"roles": ["common"], "jti": "tok_ok"},
+    )
+    verified = await verifier.verify_token(valid_tok)
+    assert verified is not None and verified.subject == "u_common"
+
+    wrong_tok = other_pair.create_token(
+        subject="u_admin", issuer="mcp-management-platform", audience="mcp-gateway", additional_claims={"roles": ["admin"]}
+    )
+    expired_tok = pair.create_token(
+        subject="u_common",
+        issuer="mcp-management-platform",
+        audience="mcp-gateway",
+        expires_in_seconds=-10,
+        additional_claims={"roles": ["common"]},
+    )
+    no_roles_tok = pair.create_token(
+        subject="u_common", issuer="mcp-management-platform", audience="mcp-gateway", expires_in_seconds=300
+    )
+    assert await verifier.verify_token(wrong_tok) is None
+    assert await verifier.verify_token(expired_tok) is None
+    assert await verifier.verify_token(no_roles_tok) is None
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_gateway_rejects_unauthenticated_invalid_expired_and_revoked_jwt(gateway_server: str) -> None:
+    init_body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "pytest", "version": "1.0"}},
+    }
+    headers_base = {"Accept": "application/json, text/event-stream"}
+    async with httpx.AsyncClient(timeout=10.0) as http:
+        assert (
+            await http.post(
+                gateway_server,
+                json=init_body,
+                headers={**headers_base, "X-User-Roles": "admin", "X-User-Id": "spoof"},
+            )
+        ).status_code == 401
+
+        valid_tok, _ = issue_profile_token("common")
+        tampered_tok = valid_tok[:-4] + ("AAAA" if not valid_tok.endswith("AAAA") else "BBBB")
+        assert (
+            await http.post(gateway_server, json=init_body, headers={**headers_base, "Authorization": f"Bearer {tampered_tok}"})
+        ).status_code == 401
+
+        expired_tok = issue_access_token(user_id="u_common", roles=["common"], expires_in_seconds=-30)
+        assert (
+            await http.post(gateway_server, json=init_body, headers={**headers_base, "Authorization": f"Bearer {expired_tok}"})
+        ).status_code == 401
+
+        revoked_jti = f"tok_rev_{uuid.uuid4().hex[:10]}"
+        revoked_tok, _ = issue_profile_token("admin", jti=revoked_jti)
+        redis_client = await create_redis_client()
+        try:
+            await revoke_jwt(redis_client, revoked_jti, ttl_sec=120)
+        finally:
+            await redis_client.aclose()
+        assert (
+            await http.post(gateway_server, json=init_body, headers={**headers_base, "Authorization": f"Bearer {revoked_tok}"})
+        ).status_code == 401
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_three_profiles_policy_table_and_hot_update(gateway_server: str) -> None:
+    settings = get_settings()
+    async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
+        role_rows = await (await conn.execute("SELECT DISTINCT subject_id FROM policy WHERE subject_type = 'role'")).fetchall()
+        platform_cnt = (await (await conn.execute("SELECT COUNT(*) FROM policy WHERE subject_type = 'platform'")).fetchone())[0]
+    assert {r[0] for r in role_rows} == {"common", "analyst", "admin"}
+    assert platform_cnt == 0
+
+    async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
+        await conn.execute(
+            """
+            INSERT INTO policy (subject_type, subject_id, tool_name, effect, updated_at)
+            VALUES ('user', 'u_common', 'database_query_readonly', 'allow', NOW())
+            ON CONFLICT (subject_type, subject_id, tool_name) DO UPDATE SET effect = 'allow', updated_at = NOW();
+            """
+        )
+        await conn.commit()
+    redis_client = await create_redis_client()
+    try:
+        await bump_perm_version(redis_client)
+        async with _make_gateway_client(gateway_server, profile="common") as client:
+            res = (
+                await client.call_tool(
+                    "call_tool",
+                    {"tool_name": "database_query_readonly", "args": {"connection": "main", "sql": "SELECT 1"}},
+                )
+            ).data
+            assert res["ok"] is True
+    finally:
+        async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
+            await conn.execute(
+                "DELETE FROM policy WHERE subject_type = 'user' AND subject_id = 'u_common' AND tool_name = 'database_query_readonly';"
+            )
+            await conn.commit()
+        await bump_perm_version(redis_client)
+        await redis_client.aclose()

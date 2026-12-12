@@ -8,7 +8,7 @@ from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
 
-from scripts.generate_mock_tools import build_100_mock_tools
+from mock_fleet.generator import build_100_mock_tools
 
 REQUIRED_REPRESENTATIVE_TOOLS = {
     "web_search", "files_read_text", "code_search", "database_query_readonly",

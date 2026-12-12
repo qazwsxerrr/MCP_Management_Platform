@@ -6,23 +6,23 @@ from collections import Counter
 import pytest
 from jsonschema import Draft202012Validator, ValidationError
 
-from scripts.generate_mock_tools import (
-    CONFUSION_PAIRS, DOMAIN_COUNTS, EVAL_PATH, OUTPUT_PATH, SOURCE_PROFILES,
+from mock_fleet.generator import (
+    CATEGORY_COUNTS, CONFUSION_PAIRS, EVAL_PATH, OUTPUT_PATH, SOURCE_PROFILES,
     build_100_mock_tools, build_category_robustness_cases, build_eval_cases, build_multi_intent_cases, validate_tools,
 )
-from config.server_registry import GatewayPolicyConfig
-from gateway.retriever import simplify_schema
-from gateway.validator import validate_and_prepare_call
-from gateway.retriever import RequestIdentity
+from backend.core.server_registry import GatewayPolicyConfig
+from backend.gateway.retriever import simplify_schema
+from backend.gateway.validator import validate_and_prepare_call
+from backend.gateway.retriever import RequestIdentity
 
 
 def test_dataset_is_reproducible_and_has_cross_source_coverage():
     tools = build_100_mock_tools()
     validate_tools(tools)
     assert json.loads(OUTPUT_PATH.read_text(encoding="utf-8")) == tools
-    assert Counter(t["domain"] for t in tools) == DOMAIN_COUNTS
+    assert Counter(t["category"] for t in tools) == CATEGORY_COUNTS
     assert {t["source_profile"] for t in tools} == set(SOURCE_PROFILES)
-    assert all(len({t["source_profile"] for t in tools if t["domain"] == d}) >= 2 for d in DOMAIN_COUNTS)
+    assert all(len({t["source_profile"] for t in tools if t["category"] == c}) >= 2 for c in CATEGORY_COUNTS)
     assert not any(t["tool_name"].startswith(("order_", "finance_", "inventory_")) for t in tools)
 
 
@@ -82,7 +82,7 @@ def test_eval_labels_and_hard_negatives_are_consistent():
     by_name = {t["tool_name"]: t for t in tools}
     for c in cases:
         assert "entity" not in c
-        assert c["action"] in {"read", "write", "delete", "any"}
+        assert "action" not in c
         for name in c["expected_tools"]:
             t = by_name[name]
             assert set(c["roles"]) & set(t["roles"])
@@ -95,7 +95,7 @@ def test_eval_labels_and_hard_negatives_are_consistent():
             assert set(c["roles"]) & set(t["roles"]), f"{c['id']} -> {name}"
             assert not t["tenant_ids"] or c["tenant_id"] in t["tenant_ids"]
     assert len(CONFUSION_PAIRS) == 20
-    assert sum(by_name[a]["domain"] != by_name[b]["domain"] for a, b in CONFUSION_PAIRS) >= 4
+    assert sum(by_name[a]["category"] != by_name[b]["category"] for a, b in CONFUSION_PAIRS) >= 4
 
 
 def test_dataset_validation_rejects_invalid_fixture_and_source():
@@ -109,16 +109,17 @@ def test_dataset_validation_rejects_invalid_fixture_and_source():
         validate_tools(tools)
 
 
-def test_external_source_tool_naming_inference():
-    from scripts.sync_mcp_server import _infer_domain_and_action
+def test_protocol_category_extracts_meta_only():
+    from types import SimpleNamespace
+    from backend.gateway.onboarding import extract_protocol_category
 
-    assert _infer_domain_and_action("get_repository_files", "git_service") == ("git_service", "read")
-    assert _infer_domain_and_action("code_branch_create", "mock_fleet") == ("code", "write")
-    assert _infer_domain_and_action("delete_draft_document", "docs_service") == ("docs_service", "delete")
+    assert extract_protocol_category(SimpleNamespace(meta={"category": "文档库"})) == "knowledge"
+    assert extract_protocol_category(SimpleNamespace(meta=None)) is None
+    assert extract_protocol_category(SimpleNamespace(meta={})) is None
 
 
 def test_eval_metrics_keep_retrieval_and_visibility_denominators_separate():
-    from scripts.evaluate_mock_retrieval import summarize
+    from backend.eval.retrieval import summarize
 
     results = [
         {"kind": "positive", "rank": 2, "hit": True, "call_hit": True, "reciprocal_rank": 0.5, "empty_recall": False, "ttft_ms": 120.0, "total_ms": 800.0, "input_tokens": 100, "output_tokens": 50, "total_tokens": 150},
@@ -139,7 +140,7 @@ def test_eval_metrics_keep_retrieval_and_visibility_denominators_separate():
 
 
 def test_build_search_inputs_snapshot():
-    from scripts.evaluate_mock_retrieval import build_search_inputs_snapshot
+    from backend.eval.retrieval import build_search_inputs_snapshot
 
     results = [
         {

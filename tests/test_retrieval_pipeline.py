@@ -8,9 +8,9 @@ import httpx
 import numpy as np
 import pytest
 
-from config.server_registry import GatewayPolicyConfig
-from gateway.reranker import RerankerClient
-from gateway.retriever import (
+from backend.core.server_registry import GatewayPolicyConfig
+from backend.gateway.reranker import RerankerClient
+from backend.gateway.retriever import (
     DEFAULT_DESCRIBE_SECTIONS,
     RequestIdentity,
     compute_rrf_scores,
@@ -23,7 +23,7 @@ from gateway.retriever import (
     strip_reserved_schema_fields,
     tokenize_text,
 )
-from gateway.validator import validate_and_prepare_call
+from backend.gateway.validator import validate_and_prepare_call
 
 
 def test_identifier_splitting_category_aliases_and_synonym_expansion() -> None:
@@ -89,28 +89,26 @@ def test_rrf_fusion_prefers_dual_path_overlap() -> None:
     assert scores["tool_a"] > scores["tool_d"] > scores["tool_c"]
 
 
-def test_threshold_filtering_happens_before_action_and_category_bonus() -> None:
-    """严格验证：低相关/域外候选不能因为 action + category 命中加权而被强行抬过 min_rerank_score 门槛。"""
+def test_threshold_filtering_happens_before_category_bonus() -> None:
+    """严格验证：低相关/域外候选不能因为 category 命中加权而被强行抬过 min_rerank_score 门槛。"""
     policy = GatewayPolicyConfig(
         default_top_k=5,
         min_rerank_score=0.25,
         relative_cutoff_ratio=0.40,
-        action_match_bonus=0.05,
-        category_match_bonus=0.05,
+        category_match_bonus=0.10,
         enable_mmr=False,
     )
     candidates = [
         {
             "tool_name": "out_of_scope_candidate",
-            "domain": "files",
-            "action": "write",
-            "rerank_score": 0.21,  # 原始分 0.21 < 0.25，即使 +0.10 也绝不能过线
+            "category": "files",
+            "rerank_score": 0.21,  # 原始分 0.21 < 0.25，即使命中 category 也绝不能过线
             "rrf_score": 0.03,
             "embedding": np.array([1.0, 0.0], dtype=np.float32),
         }
     ]
     selected, diagnostics = filter_and_rank_reranked_candidates(
-        candidates, norm_action="write", canonical_category="files", policy=policy
+        candidates, canonical_category="files", policy=policy
     )
     assert selected == []
     assert diagnostics[0]["drop_reason"] == "below_rerank_threshold"
@@ -122,7 +120,6 @@ def test_mild_bonus_breaks_ties_without_overriding_strong_semantic_winner() -> N
         default_top_k=5,
         min_rerank_score=0.25,
         relative_cutoff_ratio=0.40,
-        action_match_bonus=0.25,
         category_match_bonus=0.25,
         enable_mmr=False,
     )
@@ -130,68 +127,62 @@ def test_mild_bonus_breaks_ties_without_overriding_strong_semantic_winner() -> N
     candidates_wrong_cat = [
         {
             "tool_name": "knowledge_search",
-            "domain": "knowledge",
-            "action": "read",
+            "category": "knowledge",
             "rerank_score": 0.90,
             "rrf_score": 0.03,
             "embedding": np.array([1.0, 0.0], dtype=np.float32),
         },
         {
             "tool_name": "files_search",
-            "domain": "files",
-            "action": "read",
+            "category": "files",
             "rerank_score": 0.70,
             "rrf_score": 0.03,
             "embedding": np.array([0.0, 1.0], dtype=np.float32),
         },
         {
             "tool_name": "long_tail_noise",
-            "domain": "files",
-            "action": "read",
+            "category": "files",
             "rerank_score": 0.30,  # < 0.90 * 0.40 = 0.36 -> relative_drop_cutoff
             "rrf_score": 0.01,
             "embedding": np.array([0.5, 0.5], dtype=np.float32),
         },
     ]
     selected, all_diags = filter_and_rank_reranked_candidates(
-        candidates_wrong_cat, norm_action="read", canonical_category="files", policy=policy
+        candidates_wrong_cat, canonical_category="files", policy=policy
     )
     assert [c["tool_name"] for c in selected] == ["knowledge_search", "files_search"]
     by_name = {d["tool_name"]: d for d in all_diags}
     assert by_name["long_tail_noise"]["drop_reason"] == "relative_drop_cutoff"
     # Logit 空间偏置严格落在 (0, 1) 内，不产生顶部 1.0 截断
-    assert 0.90 < by_name["knowledge_search"]["adjusted_score"] < 1.0
+    assert 0.70 < by_name["files_search"]["adjusted_score"] < 1.0
 
     # 场景 2：语义分接近（0.81 vs 0.80）时，category_match_bonus 作为可控平局打破器生效
     candidates_tie = [
         {
             "tool_name": "web_search",
-            "domain": "web",
-            "action": "read",
+            "category": "web",
             "rerank_score": 0.81,
             "rrf_score": 0.03,
             "embedding": np.array([1.0, 0.0], dtype=np.float32),
         },
         {
             "tool_name": "knowledge_search",
-            "domain": "knowledge",
-            "action": "read",
+            "category": "knowledge",
             "rerank_score": 0.80,
             "rrf_score": 0.03,
             "embedding": np.array([0.0, 1.0], dtype=np.float32),
         },
     ]
     selected_tie, _ = filter_and_rank_reranked_candidates(
-        candidates_tie, norm_action="read", canonical_category="knowledge", policy=policy
+        candidates_tie, canonical_category="knowledge", policy=policy
     )
     assert [c["tool_name"] for c in selected_tie] == ["knowledge_search", "web_search"]
 
-    # 场景 3：低分段不暴力放大（0.02 命中双偏置 +0.50 后仍 < 0.04，而非固定加法放大数倍）
+    # 场景 3：低分段不暴力放大（0.02 命中偏置后仍 < 0.03，而非固定加法放大数倍）
     low_policy = GatewayPolicyConfig(
         default_top_k=5,
         min_rerank_score=0.01,
         relative_cutoff_ratio=0.05,
-        action_match_bonus=0.25,
         category_match_bonus=0.25,
         enable_mmr=False,
     )
@@ -199,18 +190,16 @@ def test_mild_bonus_breaks_ties_without_overriding_strong_semantic_winner() -> N
         [
             {
                 "tool_name": "low_candidate",
-                "domain": "files",
-                "action": "read",
+                "category": "files",
                 "rerank_score": 0.02,
                 "rrf_score": 0.01,
                 "embedding": np.array([1.0, 0.0], dtype=np.float32),
             }
         ],
-        norm_action="read",
         canonical_category="files",
         policy=low_policy,
     )
-    assert 0.02 < selected_low[0]["adjusted_score"] < 0.04
+    assert 0.02 < selected_low[0]["adjusted_score"] < 0.03
 
 
 def test_mmr_promotes_diverse_candidate_over_near_duplicate() -> None:
