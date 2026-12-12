@@ -20,15 +20,16 @@ from fastmcp import FastMCP
 from langgraph_sdk import get_client as get_langgraph_client
 from langgraph_sdk.schema import Command
 
+from backend.control.api.app import create_web_api_app
+from backend.control.api.jobs import GovernanceJobManager, JobConflictError
+from backend.control.api.routes_chat import format_call_log_row
+from backend.control.api.routes_governance import _BASELINES_DIR, _EVAL_SETS_DIR, _resolve_readable_file, _sanitize_stem
+from backend.control.onboarding import ParamPatch, RewrittenToolDescription, normalize_tool_metadata
+from backend.control.registry import upsert_server_in_yaml_and_db
+from backend.control.release import rollback_index_version
 from backend.core.database import get_active_index_version
-from backend.core.server_registry import MCPServerConfig, upsert_server_in_yaml_and_db
+from backend.core.server_registry import MCPServerConfig
 from backend.core.settings import PROJECT_ROOT, get_settings
-from backend.gateway.hot_reload import rollback_index_version
-from backend.gateway.onboarding import ParamPatch, RewrittenToolDescription, normalize_tool_metadata
-from backend.api.app import create_web_api_app
-from backend.api.jobs import GovernanceJobManager, JobConflictError
-from backend.api.routes_chat import format_call_log_row
-from backend.api.routes_governance import _BASELINES_DIR, _EVAL_SETS_DIR, _resolve_readable_file, _sanitize_stem
 
 
 def _free_port() -> int:

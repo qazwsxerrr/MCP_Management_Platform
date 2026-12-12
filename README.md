@@ -24,7 +24,7 @@
 ┌──────────────────────────────────────────────────────────┐
 │  统一平台入口  http://127.0.0.1:8000  (单进程 4 合 1)     │
 │  ├─ / · /governance · /chat · /tools · /snapshots · /logs │  前端工作台 (frontend/dist)
-│  ├─ /api/*                                                │  控制面治理与追踪 (backend/api)
+│  ├─ /api/*                                                │  控制面治理与追踪 (backend/control/api)
 │  ├─ /threads · /runs · /assistants · /ok · /docs          │  对话运行时 (LangGraph Server)
 │  └─ /mcp · /health · /v1/servers                          │  无状态 MCP 网关 (FastMCP)
 └───────────────────────┬──────────────────────────────────┘
@@ -45,12 +45,13 @@
 
 ```text
 MCP_Management_Platform/
-├── backend/                 # 平台后端 Python 代码（严格单向分层：core → gateway → agent → eval → api → cli）
-│   ├── core/                # 配置加载、日志、PG/Redis 连接、核心五表 DDL (schema.py)、服务注册表
-│   ├── gateway/             # 无状态 FastMCP 网关、检索、重排、缓存、RBAC 策略、路由、接入治理与热更新
+├── backend/                 # 平台后端 Python 代码（控制面/数据面两面分离：core 公共基础设施、gateway 数据面、control 控制面）
+│   ├── core/                # 配置加载、日志、PG/Redis 连接、显式初始化 DDL (schema.py)、只读服务连接类型
+│   ├── gateway/             # 数据面：无状态 FastMCP 三工具网关、检索、重排、缓存、RBAC 策略、校验、路由与正式配置刷新
+│   ├── control/             # 控制面：服务注册与运行配置写入、下游同步、描述治理、候选快照、评测门禁、发布回滚与管理 API
+│   │   ├── api/             # 管理 REST/SSE 路由、异步任务、统一应用装配 (app.py / unified_app.py)
+│   │   └── evaluation/      # 端到端检索评测、影子回放 (retrieval.py) 与指标门禁判定 (gate.py)
 │   ├── agent/               # LangGraph 智能体编排工厂 (graph.py) 与本地命令行入口 (cli.py)
-│   ├── eval/                # 端到端检索评测、快照回放与发布门禁核心 (retrieval.py)
-│   ├── api/                 # 控制面 REST/SSE 路由、异步任务、4 合 1 统一应用装配 (app.py / unified_app.py)
 │   └── cli/                 # 运维与开发命令入口：dev.py（一键启动）、seed.py（初始化入库）、sync.py（同步/发布）
 ├── frontend/                # React + TypeScript + Vite 管理工作台（构建产物位于 frontend/dist）
 ├── mock_fleet/              # 独立下游被测 Mock MCP 服务（与网关保持真实网络/协议边界）
@@ -166,7 +167,7 @@ cd ..
 
 # 独立启动无状态 FastMCP 网关 (:8000) 或独立控制面 API (:8005)
 .venv\Scripts\python.exe -m backend.gateway.app
-.venv\Scripts\python.exe -m backend.api.app
+.venv\Scripts\python.exe -m backend.control.api.app
 
 # 拉取指定下游服务并构建隔离影子快照 / 放行 / 回滚 / 快通道启停
 .venv\Scripts\python.exe -m backend.cli.sync --server mock_fleet
@@ -179,10 +180,10 @@ cd ..
 
 ```powershell
 # 阶段 1：真实 LLM 端到端在线评测并冻结入参快照
-.venv\Scripts\python.exe -m backend.eval.retrieval --concurrency 4
+.venv\Scripts\python.exe -m backend.control.evaluation.retrieval --concurrency 4
 
 # 阶段 2：复用快照快速回放调参（不消耗上层 LLM Token）
-.venv\Scripts\python.exe -m backend.eval.retrieval --mode replay --concurrency 6
+.venv\Scripts\python.exe -m backend.control.evaluation.retrieval --mode replay --concurrency 6
 ```
 
 详见 [docs/evaluation_guide.md](docs/evaluation_guide.md)。

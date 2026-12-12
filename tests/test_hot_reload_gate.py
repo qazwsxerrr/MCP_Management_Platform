@@ -16,6 +16,17 @@ import uvicorn
 from fastmcp import FastMCP
 from psycopg.rows import dict_row
 
+from backend.control.evaluation.gate import evaluate_gate_decision
+from backend.control.evaluation.retrieval import (
+    export_anomalies_from_call_log,
+    resolve_extra_eval_snapshot_cases,
+    run_release_gate,
+)
+from backend.control.onboarding import bump_schema_version, compute_schema_hash
+from backend.control.registry import toggle_tool_enabled
+from backend.control.release import promote_index_version, rollback_index_version
+from backend.control.snapshot import stage_description_override
+from backend.control.sync import ToolListChangedHandler, stage_server_sync, watch_mcp_server
 from backend.core.database import (
     create_embeddings,
     create_pg_pool,
@@ -25,26 +36,9 @@ from backend.core.database import (
 )
 from backend.core.server_registry import get_gateway_policy_config
 from backend.core.settings import get_settings
-from backend.gateway.hot_reload import (
-    _ToolListChangedHandler,
-    bump_schema_version,
-    compute_schema_hash,
-    promote_index_version,
-    rollback_index_version,
-    stage_description_override,
-    stage_server_sync,
-    toggle_tool_enabled,
-    watch_mcp_server,
-)
 from backend.gateway.policy import PolicyEngine
 from backend.gateway.retriever import RequestIdentity, ToolRetriever
 from backend.gateway.service import GatewayService
-from backend.eval.retrieval import (
-    evaluate_gate_decision,
-    export_anomalies_from_call_log,
-    resolve_extra_eval_snapshot_cases,
-    run_release_gate,
-)
 
 
 def _free_port() -> int:
@@ -241,7 +235,7 @@ async def test_resolve_extra_eval_snapshot_cases_caches_by_id_and_query(tmp_path
 @pytest.mark.asyncio
 async def test_tool_list_changed_handler_wakes_event() -> None:
     evt = asyncio.Event()
-    handler = _ToolListChangedHandler(evt, "demo_server")
+    handler = ToolListChangedHandler(evt, "demo_server")
     assert not evt.is_set()
     await handler.dispatch(mcp_types.ToolListChangedNotification())
     assert evt.is_set()

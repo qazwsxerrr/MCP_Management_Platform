@@ -1,4 +1,4 @@
-"""web_api Pydantic v2 请求与响应契约（单租户默认 t_demo，直接映射现网数据结构）。"""
+"""控制面管理 API Pydantic v2 请求与响应契约（单租户默认 t_demo，直接映射现网数据结构）。"""
 
 from __future__ import annotations
 

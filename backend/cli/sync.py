@@ -2,21 +2,21 @@
 
 典型用法：
     # ①②③ 拉取并构建影子快照（不碰线上）
-    .venv\\Scripts\\python.exe scripts\\sync_mcp_server.py --server mock_fleet
-    .venv\\Scripts\\python.exe scripts\\sync_mcp_server.py --server ext_notes --roles common,admin
+    .venv\\Scripts\\python.exe -m backend.cli.sync --server mock_fleet
+    .venv\\Scripts\\python.exe -m backend.cli.sync --server ext_notes --roles common,admin
 
     # 一键闭环（①②③ → ④ 门禁 → 通过则 ⑤ 放行）
-    .venv\\Scripts\\python.exe scripts\\sync_mcp_server.py --server ext_notes --roles common,admin \\
-        --auto-gate --baseline .cache\\eval_baseline.json --extra-eval data\\ext_eval.json --auto-promote
+    .venv\\Scripts\\python.exe -m backend.cli.sync --server ext_notes --roles common,admin \\
+        --auto-gate --baseline .cache\\baselines\\eval_baseline.json --extra-eval .cache\\eval_sets\\ext_eval.json --auto-promote
 
     # 驳回后调优描述生成新影子版本
-    .venv\\Scripts\\python.exe scripts\\sync_mcp_server.py --set-override ext_notes_find "按关键词检索外部笔记" --base-version cand_xxx
+    .venv\\Scripts\\python.exe -m backend.cli.sync --set-override ext_notes_find "按关键词检索外部笔记" --base-version cand_xxx
 
     # ⑤ 原子放行 / 秒级回滚 / 快通道启停 / 监听通知+轮询
-    .venv\\Scripts\\python.exe scripts\\sync_mcp_server.py --promote cand_xxx
-    .venv\\Scripts\\python.exe scripts\\sync_mcp_server.py --rollback
-    .venv\\Scripts\\python.exe scripts\\sync_mcp_server.py --toggle files_write_text --disable
-    .venv\\Scripts\\python.exe scripts\\sync_mcp_server.py --server mock_fleet --watch --poll-interval 60
+    .venv\\Scripts\\python.exe -m backend.cli.sync --promote cand_xxx
+    .venv\\Scripts\\python.exe -m backend.cli.sync --rollback
+    .venv\\Scripts\\python.exe -m backend.cli.sync --toggle files_write_text --disable
+    .venv\\Scripts\\python.exe -m backend.cli.sync --server mock_fleet --watch --poll-interval 60
 """
 
 from __future__ import annotations
@@ -29,15 +29,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from backend.control.registry import toggle_tool_enabled
+from backend.control.release import promote_index_version, rollback_index_version
+from backend.control.snapshot import stage_description_override
+from backend.control.sync import stage_server_sync, watch_mcp_server
 from backend.core.database import ensure_selector_event_loop_on_windows
-from backend.gateway.hot_reload import (
-    promote_index_version,
-    rollback_index_version,
-    stage_description_override,
-    stage_server_sync,
-    toggle_tool_enabled,
-    watch_mcp_server,
-)
 
 
 async def sync_mcp_server(
@@ -73,7 +69,7 @@ async def _run_auto_gate_and_optional_promote(
     snapshot_path: Path | None,
     auto_promote: bool,
 ) -> tuple[bool, dict[str, Any]]:
-    from backend.eval.retrieval import SNAPSHOT_PATH, run_release_gate
+    from backend.control.evaluation.retrieval import SNAPSHOT_PATH, run_release_gate
 
     gate_report = await run_release_gate(
         index_version=candidate_version,

@@ -17,6 +17,13 @@ from loguru import logger
 from pgvector import Vector
 from psycopg.types.json import Jsonb
 
+from backend.control.onboarding import (
+    build_embedding_text,
+    compute_raw_schema_hash,
+    compute_schema_hash,
+    compute_tool_content_hash,
+)
+from backend.control.registry import sync_servers_to_db
 from backend.core.database import (
     bump_perm_version,
     bump_registry_version,
@@ -28,14 +35,8 @@ from backend.core.database import (
 )
 from backend.core.logging import setup_logging
 from backend.core.schema import DEFAULT_SEED_INDEX_VERSION, ensure_tables, sync_active_snapshot_from_registry
-from backend.core.server_registry import get_gateway_policy_config, sync_servers_to_db
+from backend.core.server_registry import get_gateway_policy_config
 from backend.core.settings import MOCK_FIXTURES_DIR, get_settings
-from backend.gateway.onboarding import (
-    build_embedding_text,
-    compute_raw_schema_hash,
-    compute_schema_hash,
-    compute_tool_content_hash,
-)
 from mock_fleet.generator import validate_tools
 
 DATA_PATH = MOCK_FIXTURES_DIR / "mock_tools_data.json"

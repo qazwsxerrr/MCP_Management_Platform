@@ -29,13 +29,13 @@ from backend.core.database import (
     ensure_selector_event_loop_on_windows,
 )
 from backend.core.logging import set_trace_id, setup_logging
-from backend.core.server_registry import list_registered_servers, load_mcp_servers_config, sync_servers_to_db
+from backend.core.server_registry import get_gateway_policy_config, list_registered_servers
 from backend.core.settings import get_settings
 from backend.gateway.auth import DEFAULT_TENANT_ID, build_jwt_verifier
+from backend.gateway.hot_reload import GatewayRuntimeReloader
 from backend.gateway.policy import PolicyEngine
 from backend.gateway.retriever import ActionFilter, DescribeSection, RequestIdentity
 from backend.gateway.service import GatewayService
-from backend.core.schema import ensure_tables
 
 
 def _coerce_describe_sections(value: Any) -> Any:
@@ -93,29 +93,28 @@ def create_gateway_mcp() -> FastMCP:
         nonlocal active_service
         settings = get_settings()
         setup_logging(settings.log_level)
-        servers_cfg = load_mcp_servers_config()
+        policy_cfg = get_gateway_policy_config()
 
         pool = await create_pg_pool(settings)
         redis_client = await create_redis_client(settings)
         reranker = create_reranker(settings)
         policy_engine = PolicyEngine(pool, redis_client)
+        reloader = GatewayRuntimeReloader(policy_engine=policy_engine)
         try:
-            await ensure_tables(pool, settings.embedding_dim)
-            await sync_servers_to_db(pool, servers_cfg)
-            await policy_engine.start_invalidation_listener()
+            await reloader.start()
             active_service = GatewayService(
                 pool=pool,
                 redis_client=redis_client,
                 embeddings=create_embeddings(settings),
                 reranker=reranker,
-                policy=servers_cfg.gateway,
+                policy=policy_cfg,
                 policy_engine=policy_engine,
             )
             logger.info("MCP 无状态网关生命周期初始化完成 (rerank_model={})", settings.rerank_model)
             yield {"service": active_service}
         finally:
             active_service = None
-            await policy_engine.stop_invalidation_listener()
+            await reloader.stop()
             await reranker.aclose()
             await redis_client.aclose()
             await pool.close()

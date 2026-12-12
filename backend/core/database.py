@@ -121,7 +121,7 @@ async def get_active_index_version(redis_client: aioredis.Redis) -> str:
     val = await redis_client.get(ACTIVE_INDEX_VERSION_KEY)
     if not val or not str(val).strip():
         raise RuntimeError(
-            f"Redis 缺少生效索引版本键 {ACTIVE_INDEX_VERSION_KEY}，请先运行 scripts/seed_database.py 初始化。"
+            f"Redis 缺少生效索引版本键 {ACTIVE_INDEX_VERSION_KEY}，请先运行 python -m backend.cli.seed 初始化。"
         )
     return str(val).strip()
 

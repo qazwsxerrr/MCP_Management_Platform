@@ -1,10 +1,10 @@
-"""MCP 管理平台薄后端适配层 FastAPI 应用工厂与启动入口。
+"""MCP 管理平台控制面 FastAPI 应用工厂与启动入口。
 
 支持两种运行形态：
-1. 统一平台模式（默认，推荐）：由 langgraph.json 通过 backend/api/unified_app.py 挂载，
+1. 统一平台模式（当前阶段默认）：由 langgraph.json 通过 backend/control/api/unified_app.py 挂载，
    在单个端口（默认 127.0.0.1:8000）同时承载前端静态页、控制面 API (/api/*)、
    LangGraph Agent Server (/threads, /runs, /assistants) 与无状态 FastMCP 网关 (/mcp, /health, /v1/servers)；
-2. 独立运行模式：`.venv\\Scripts\\python.exe -m backend.api.app`（默认 127.0.0.1:8005，供按需独立调试或单测）。
+2. 独立运行模式：`.venv\\Scripts\\python.exe -m backend.control.api.app`（默认 127.0.0.1:8005，供按需独立调试或单测）。
 """
 
 from __future__ import annotations
@@ -26,6 +26,11 @@ from loguru import logger
 from psycopg_pool import AsyncConnectionPool
 from starlette.routing import Route
 
+from backend.control.api.jobs import GovernanceJobManager, JobConflictError
+from backend.control.api.routes_chat import router as chat_router
+from backend.control.api.routes_governance import router as governance_router
+from backend.control.evaluation.retrieval import EXTRA_CAPTURE_CACHE_PATH, SNAPSHOT_PATH
+from backend.control.registry import sync_servers_to_db
 from backend.core.database import (
     create_embeddings,
     create_pg_pool,
@@ -33,15 +38,9 @@ from backend.core.database import (
     ensure_selector_event_loop_on_windows,
 )
 from backend.core.logging import setup_logging
-from backend.core.server_registry import sync_servers_to_db
-from backend.core.settings import FRONTEND_DIST_DIR, Settings, get_settings
-from backend.gateway.app import create_gateway_mcp
-from backend.gateway.policy import PolicyEngine
-from backend.eval.retrieval import EXTRA_CAPTURE_CACHE_PATH, SNAPSHOT_PATH
 from backend.core.schema import ensure_tables
-from backend.api.jobs import GovernanceJobManager, JobConflictError
-from backend.api.routes_chat import router as chat_router
-from backend.api.routes_governance import router as governance_router
+from backend.core.settings import FRONTEND_DIST_DIR, Settings, get_settings
+from backend.gateway.policy import PolicyEngine
 
 SPA_PAGE_ROUTES: tuple[str, ...] = (
     "/",
@@ -109,7 +108,7 @@ def create_web_api_app(
     embedded_in_langgraph: bool = False,
     frontend_dist_dir: Path | None = None,
 ) -> FastAPI:
-    """构造 FastAPI 应用（支持独立 web_api 模式与统一 4 合 1 平台模式）。"""
+    """构造控制面 FastAPI 应用（支持独立控制面模式与统一平台挂载模式）。"""
 
     @asynccontextmanager
     async def web_api_lifespan(app: FastAPI):
@@ -147,13 +146,14 @@ def create_web_api_app(
             await policy_engine.stop_invalidation_listener()
             await redis_client.aclose()
             await pool.close()
-            logger.info("Web API 薄后端适配层连接资源已释放")
+            logger.info("Web API 控制面连接资源已释放")
 
-    gateway_http_app = (
-        create_gateway_mcp().http_app(path="/mcp", stateless_http=True)
-        if mount_gateway
-        else None
-    )
+    gateway_http_app = None
+    if mount_gateway:
+        from backend.gateway.app import create_gateway_mcp
+
+        gateway_http_app = create_gateway_mcp().http_app(path="/mcp", stateless_http=True)
+
     app_lifespan = (
         combine_lifespans(web_api_lifespan, gateway_http_app.lifespan)
         if gateway_http_app is not None
@@ -238,7 +238,7 @@ def create_web_api_app(
 
 
 def create_unified_app() -> FastAPI:
-    """构建供 langgraph.json 挂载的统一应用（web_api + FastMCP 网关 + 前端静态工作台）。"""
+    """构建供 langgraph.json 挂载的统一应用（控制面 API + FastMCP 网关 + 前端静态工作台）。"""
     return create_web_api_app(
         mount_gateway=True,
         mount_frontend=True,
@@ -250,7 +250,7 @@ def main() -> None:
     ensure_selector_event_loop_on_windows()
     settings = get_settings()
     setup_logging(settings.log_level)
-    logger.info("启动 MCP 管理平台 Web API: http://{}:{}", settings.web_api_host, settings.web_api_port)
+    logger.info("启动 MCP 管理平台控制面 API: http://{}:{}", settings.web_api_host, settings.web_api_port)
     config = uvicorn.Config(
         create_web_api_app(),
         host=settings.web_api_host,

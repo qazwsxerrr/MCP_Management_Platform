@@ -7,9 +7,9 @@ from typing import Any
 from fastapi import APIRouter, Request
 from psycopg_pool import AsyncConnectionPool
 
+from backend.control.api.schemas import IdentityPreviewRequest
 from backend.core.database import get_active_index_version, get_perm_version, get_registry_version
 from backend.gateway.auth import DEFAULT_TENANT_ID, TEST_USER_PROFILES
-from backend.api.schemas import IdentityPreviewRequest
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 

@@ -5,7 +5,7 @@
     "mcp_agent": "./backend/agent/graph.py:make_graph"
   },
   "http": {
-    "app": "./backend/api/unified_app.py:app",
+    "app": "./backend/control/api/unified_app.py:app",
     "disable_mcp": true,
     "disable_ui": true,
     "cors": {

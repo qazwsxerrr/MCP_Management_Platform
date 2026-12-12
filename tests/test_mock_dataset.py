@@ -111,7 +111,7 @@ def test_dataset_validation_rejects_invalid_fixture_and_source():
 
 def test_protocol_category_extracts_meta_only():
     from types import SimpleNamespace
-    from backend.gateway.onboarding import extract_protocol_category
+    from backend.control.onboarding import extract_protocol_category
 
     assert extract_protocol_category(SimpleNamespace(meta={"category": "文档库"})) == "knowledge"
     assert extract_protocol_category(SimpleNamespace(meta=None)) is None
@@ -119,7 +119,7 @@ def test_protocol_category_extracts_meta_only():
 
 
 def test_eval_metrics_keep_retrieval_and_visibility_denominators_separate():
-    from backend.eval.retrieval import summarize
+    from backend.control.evaluation.gate import summarize
 
     results = [
         {"kind": "positive", "rank": 2, "hit": True, "call_hit": True, "reciprocal_rank": 0.5, "empty_recall": False, "ttft_ms": 120.0, "total_ms": 800.0, "input_tokens": 100, "output_tokens": 50, "total_tokens": 150},
@@ -140,7 +140,7 @@ def test_eval_metrics_keep_retrieval_and_visibility_denominators_separate():
 
 
 def test_build_search_inputs_snapshot():
-    from backend.eval.retrieval import build_search_inputs_snapshot
+    from backend.control.evaluation.retrieval import build_search_inputs_snapshot
 
     results = [
         {

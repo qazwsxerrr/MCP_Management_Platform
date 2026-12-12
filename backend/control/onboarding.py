@@ -58,6 +58,7 @@ def compute_tool_content_hash(embedding_text: str, embedding_model: str) -> str:
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
+
 _NOISE_RE = re.compile(r"(```|https?://|\b(?:GET|POST|PUT|DELETE|PATCH)\s+/)")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _ENUM_HINT_RE = re.compile(
@@ -338,7 +339,10 @@ def build_candidate_eval_cases(
     return cases
 
 
-_ID_LIKE_PARAM_RE = re.compile(r"(?:^|_)(?:id|code|no|num|number|key|token|url|uri|path|query|keyword|sql|text|content)$", re.IGNORECASE)
+_ID_LIKE_PARAM_RE = re.compile(
+    r"(?:^|_)(?:id|code|no|num|number|key|token|url|uri|path|query|keyword|sql|text|content)$",
+    re.IGNORECASE,
+)
 
 
 def apply_param_patches(

@@ -14,31 +14,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from fastapi.responses import FileResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
-from backend.core.database import (
-    get_active_index_version,
-    get_perm_version,
-    get_prev_index_version,
-    get_registry_version,
-)
-from backend.core.server_registry import (
-    MCPServerConfig,
-    delete_server_in_yaml_and_db,
-    list_registered_servers,
-    upsert_server_in_yaml_and_db,
-)
-from backend.core.settings import MOCK_FIXTURES_DIR, PROJECT_ROOT
-from backend.gateway.hot_reload import (
-    promote_index_version,
-    rollback_index_version,
-    set_tool_require_approval,
-    stage_description_override,
-    stage_server_sync,
-    toggle_tool_enabled,
-)
-from backend.eval.retrieval import run_release_gate
-from backend.api.jobs import EventEmitFn, GovernanceJob
-from backend.api.routes_chat import format_call_log_row
-from backend.api.schemas import (
+from backend.control.api.jobs import EventEmitFn, GovernanceJob
+from backend.control.api.routes_chat import format_call_log_row
+from backend.control.api.schemas import (
     BaselineRefreshRequest,
     EvalSetSaveRequest,
     GateRequest,
@@ -50,6 +28,24 @@ from backend.api.schemas import (
     SyncRequest,
     ToggleToolRequest,
 )
+from backend.control.evaluation.retrieval import run_release_gate
+from backend.control.registry import (
+    delete_server_in_yaml_and_db,
+    set_tool_require_approval,
+    toggle_tool_enabled,
+    upsert_server_in_yaml_and_db,
+)
+from backend.control.release import promote_index_version, rollback_index_version
+from backend.control.snapshot import stage_description_override
+from backend.control.sync import stage_server_sync
+from backend.core.database import (
+    get_active_index_version,
+    get_perm_version,
+    get_prev_index_version,
+    get_registry_version,
+)
+from backend.core.server_registry import MCPServerConfig, list_registered_servers
+from backend.core.settings import MOCK_FIXTURES_DIR, PROJECT_ROOT
 
 router = APIRouter(prefix="/api", tags=["governance"])
 

@@ -13,8 +13,8 @@ import uvicorn
 from fastmcp import FastMCP
 from psycopg.rows import dict_row
 
-from backend.core.settings import get_settings
-from backend.gateway.onboarding import (
+from backend.cli.sync import sync_mcp_server
+from backend.control.onboarding import (
     ParamPatch,
     RewrittenToolDescription,
     apply_param_patches,
@@ -23,7 +23,7 @@ from backend.gateway.onboarding import (
     inspect_tool_quality,
     normalize_tool_metadata,
 )
-from backend.cli.sync import sync_mcp_server
+from backend.core.settings import get_settings
 
 
 def _free_port() -> int:
