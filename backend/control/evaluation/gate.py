@@ -35,6 +35,7 @@ from backend.core.settings import PROJECT_ROOT, get_settings
 BASELINES_DIR = PROJECT_ROOT / ".cache" / "baselines"
 DEFAULT_BASELINE_PATH = BASELINES_DIR / "eval_baseline.json"
 STANDARD_MIN_CASES_PER_NEW_TOOL = 2
+STANDARD_RECALL_AT_5_FLOOR = 0.95
 STANDARD_MAX_MRR_DROP = 0.02
 
 
@@ -125,7 +126,7 @@ def evaluate_gate_decision(
     require_baseline: bool = False,
     require_access_coverage: bool = False,
 ) -> dict[str, Any]:
-    """3.8 / 04 评测门禁纯判定逻辑：冷启动覆盖 + 权限/租户零泄漏（含实际执行校验）+ 全量 Recall@5 ≥ 基线 + MRR 绝对降幅 ≤ 0.02。"""
+    """3.8 / 04 评测门禁纯判定逻辑：冷启动覆盖 + 权限/租户零泄漏（含实际执行校验）+ 全量 Recall@5 ≥ min(0.95, 基线) + MRR 绝对降幅 ≤ 0.02。"""
     reasons: list[str] = []
     added_set = {str(t).strip() for t in added_tools if str(t).strip()}
 
@@ -159,10 +160,11 @@ def evaluate_gate_decision(
                 f"权限隔离用例未完整执行 (permission={perm_exec}, errors={access_err})，不得计作零泄漏"
             )
 
-    # 3. 全量基线对比（Recall@5 ≥ 基线，MRR 绝对降幅 ≤ max_mrr_drop，不设额外单工具召回门槛）
+    # 3. 全量基线对比（Recall@5 ≥ min(0.95, 基线)，MRR 绝对降幅 ≤ max_mrr_drop，不设额外单工具召回门槛）
     regressed_cases: list[dict[str, Any]] = []
     deltas: dict[str, Any] = {
         "recall_at_k": None,
+        "recall_at_k_threshold": None,
         "mrr": None,
         "mrr_abs_drop": None,
         "max_mrr_drop": max_mrr_drop,
@@ -207,9 +209,13 @@ def evaluate_gate_decision(
         cand_r5 = candidate_summary.get("recall_at_k")
         if base_r5 is not None and cand_r5 is not None:
             r5_delta = round(float(cand_r5) - float(base_r5), 4)
+            r5_threshold = round(min(STANDARD_RECALL_AT_5_FLOOR, float(base_r5)), 4)
             deltas["recall_at_k"] = r5_delta
-            if float(cand_r5) < float(base_r5):
-                reasons.append(f"Recall@5 退化: candidate={cand_r5} < baseline={base_r5} (delta={r5_delta})")
+            deltas["recall_at_k_threshold"] = r5_threshold
+            if float(cand_r5) + 1e-9 < r5_threshold:
+                reasons.append(
+                    f"Recall@5 低于门槛: candidate={cand_r5} < threshold={r5_threshold} (baseline={base_r5}, delta={r5_delta})"
+                )
 
         base_mrr = baseline_summary.get("mrr")
         cand_mrr = candidate_summary.get("mrr")

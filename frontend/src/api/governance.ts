@@ -365,6 +365,21 @@ export interface RegressedCase {
   leaked_tools: string[];
 }
 
+export interface EvalDiagnosticItem {
+  tool_name: string;
+  category: string;
+  dense_rank: number | null;
+  dense_score: number | null;
+  bm25_rank: number | null;
+  bm25_score: number | null;
+  rrf_score: number | null;
+  rerank_score: number | null;
+  category_matched?: boolean;
+  adjusted_score: number | null;
+  selected: boolean;
+  drop_reason: string | null;
+}
+
 export interface EvalCaseResult {
   id: string;
   kind: string;
@@ -381,6 +396,8 @@ export interface EvalCaseResult {
   empty_recall: boolean;
   leaked_tools: string[];
   total_ms: number;
+  skipped_llm_search?: boolean;
+  diagnostics?: EvalDiagnosticItem[];
 }
 
 export interface GateDecision {
@@ -402,6 +419,7 @@ export interface GateDecision {
   regressed_cases: RegressedCase[];
   deltas: {
     recall_at_k: number | null;
+    recall_at_k_threshold?: number | null;
     mrr: number | null;
     mrr_abs_drop?: number | null;
     max_mrr_drop?: number;

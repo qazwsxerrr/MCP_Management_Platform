@@ -483,30 +483,25 @@ async def delete_snapshot(index_version: str, request: Request) -> dict[str, Any
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能删除当前线上运行中的版本快照")
             if state.prev_index_version and target == state.prev_index_version:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能删除上一正式回滚版本快照")
-            pub_row = await (
+            syncing_rel = await (
                 await conn.execute(
-                    "SELECT index_version FROM published_index_version WHERE index_version = %s;",
+                    "SELECT release_id FROM release_batch WHERE current_candidate_version = %s AND status = 'syncing' LIMIT 1;",
                     (target,),
                 )
             ).fetchone()
-            if pub_row is not None:
+            if syncing_rel is not None:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="不能删除曾正式发布的可回滚历史快照",
-                )
-            pending_rel = await (
-                await conn.execute(
-                    "SELECT release_id FROM release_batch WHERE current_candidate_version = %s AND status IN ('syncing', 'staged') LIMIT 1;",
-                    (target,),
-                )
-            ).fetchone()
-            if pending_rel is not None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"不能删除待处理发布批次 ({pending_rel['release_id']}) 的当前候选快照",
+                    detail=f"不能删除正在同步中的发布批次 ({syncing_rel['release_id']}) 的候选快照",
                 )
             cur = await conn.execute("DELETE FROM tool_index_snapshot WHERE index_version = %s;", (target,))
             deleted_rows = int(cur.rowcount or 0)
+            if deleted_rows > 0:
+                await conn.execute("DELETE FROM published_index_version WHERE index_version = %s;", (target,))
+                await conn.execute(
+                    "DELETE FROM release_batch WHERE current_candidate_version = %s AND status = 'staged';",
+                    (target,),
+                )
     if deleted_rows == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"未找到快照版本: {target}")
     return {"index_version": target, "deleted_rows": deleted_rows, "deleted": True}

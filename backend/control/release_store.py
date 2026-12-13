@@ -249,12 +249,15 @@ async def set_release_fingerprint(pool: AsyncConnectionPool, *, release_id: str,
 
 async def complete_release_sync(pool: AsyncConnectionPool, *, release_id: str, summary: Mapping[str, Any]) -> None:
     cand = summary.get("candidate_version")
+    if not cand:
+        await _exec_tx(pool, "DELETE FROM release_batch WHERE release_id=%s AND status='syncing';", (release_id,))
+        return
     cases = [normalize_eval_case(c) for c in (summary.get("generated_eval_cases") or ())]
     diff = {k: v for k, v in summary.items() if k != "generated_eval_cases"}
     await _exec_tx(
         pool,
-        "UPDATE release_batch SET current_candidate_version=%s, status=%s, sync_job_id=NULL, diff_summary=%s, eval_cases=%s, eligible_eval_run_id=NULL, last_error=NULL WHERE release_id=%s;",
-        (cand, "staged" if cand else "no_change", Jsonb(diff), Jsonb(cases), release_id),
+        "UPDATE release_batch SET current_candidate_version=%s, status='staged', sync_job_id=NULL, diff_summary=%s, eval_cases=%s, eligible_eval_run_id=NULL, last_error=NULL WHERE release_id=%s;",
+        (cand, Jsonb(diff), Jsonb(cases), release_id),
     )
 
 
@@ -425,8 +428,9 @@ _EVAL_JOIN = "FROM release_eval_run e LEFT JOIN release_eval_run base_e ON base_
 
 
 async def list_release_batches(pool: AsyncConnectionPool, *, limit: int = 30, server_name: str | None = None, running_job_ids: Collection[str] = (), settings: Settings | None = None) -> list[dict[str, Any]]:
-    where = "WHERE b.server_name = %s" if (server_name and server_name.strip()) else ""
-    params = tuple(([server_name.strip()] if where else []) + [max(1, min(200, int(limit)))])
+    has_srv = bool(server_name and server_name.strip())
+    where = "WHERE b.status <> 'no_change' AND b.server_name = %s" if has_srv else "WHERE b.status <> 'no_change'"
+    params = tuple(([server_name.strip()] if has_srv else []) + [max(1, min(200, int(limit)))])
     cfg = build_retrieval_config_snapshot(settings)
     async with pool.connection() as conn:
         state = await read_runtime_state_from_pg(pool, conn=conn)

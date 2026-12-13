@@ -1,11 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import * as Collapsible from "@radix-ui/react-collapsible";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import type { SyncToolDetail } from "@/api/governance";
+import { toast } from "sonner";
+import { governanceApi, type OverrideResponse, type SyncToolDetail } from "@/api/governance";
+import { formatApiError } from "@/api/client";
 import { formatMs } from "@/lib/utils";
 import { DiffViewer } from "@/components/DiffViewer";
 import { JsonBlock } from "@/components/JsonBlock";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/input";
 import {
   Dialog,
   DialogDescription,
@@ -43,11 +48,41 @@ interface ToolReviewDrawerProps {
   tool: SyncToolDetail | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  releaseId?: string | null;
+  candidateVersion?: string;
+  readOnly?: boolean;
+  onDescriptionSaved?: (res: OverrideResponse) => void;
 }
 
-export function ToolReviewDrawer({ tool, open, onOpenChange }: ToolReviewDrawerProps) {
+export function ToolReviewDrawer({ tool, open, onOpenChange, releaseId, candidateVersion, readOnly = false, onDescriptionSaved }: ToolReviewDrawerProps) {
+  const qc = useQueryClient();
   const [showPrompts, setShowPrompts] = useState(false);
   const [showOutput, setShowOutput] = useState(false);
+  const [draftDesc, setDraftDesc] = useState("");
+
+  useEffect(() => {
+    if (tool) setDraftDesc(tool.effective_description || tool.description || "");
+  }, [tool?.tool_name, tool?.effective_description, tool?.description]);
+
+  const canEdit = Boolean(!readOnly && tool && releaseId && candidateVersion && tool.status_badge !== "disabled_missing");
+  const saveOverrideMutation = useMutation({
+    mutationFn: (nextOverride: string | null) =>
+      governanceApi.applyOverride({
+        tool_name: tool!.tool_name,
+        description_override: nextOverride,
+        base_version: candidateVersion!,
+        release_id: releaseId || null,
+      }),
+    onSuccess: (res) => {
+      if (releaseId) qc.invalidateQueries({ queryKey: ["release", releaseId] });
+      qc.invalidateQueries({ queryKey: ["releases"] });
+      qc.invalidateQueries({ queryKey: ["snapshots"] });
+      setDraftDesc(res.effective_description);
+      onDescriptionSaved?.(res);
+      toast.success(res.description_override ? `已保存 ${res.tool_name} 描述` : `已恢复 ${res.tool_name} 整理后描述`);
+    },
+    onError: (err) => toast.error(formatApiError(err)),
+  });
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -95,13 +130,27 @@ export function ToolReviewDrawer({ tool, open, onOpenChange }: ToolReviewDrawerP
                   oldLabel="原始描述"
                   newLabel="整理后描述"
                 />
-                {tool.description_override && (
-                  <div className="rounded-lg border border-[#E8CFC2] bg-[#FCF6F2] p-3">
-                    <div className="font-medium text-[#9E4420]">人工覆盖描述</div>
-                    <p className="mt-1 leading-relaxed text-[#2F2C27]">
-                      {tool.effective_description}
-                    </p>
+                {canEdit ? (
+                  <div className="space-y-2">
+                    <Textarea rows={3} value={draftDesc} onChange={(e) => setDraftDesc(e.target.value)} className="text-xs leading-relaxed" />
+                    <div className="flex items-center justify-between">
+                      {tool.description_override ? (
+                        <button type="button" disabled={saveOverrideMutation.isPending} onClick={() => saveOverrideMutation.mutate(null)} className="text-[11px] text-[#8A8479] hover:text-[#1F1E1C] cursor-pointer">
+                          恢复重写描述
+                        </button>
+                      ) : <span />}
+                      <Button type="button" size="xs" disabled={saveOverrideMutation.isPending || !draftDesc.trim()} onClick={() => saveOverrideMutation.mutate(draftDesc.trim())}>
+                        {saveOverrideMutation.isPending ? "保存中..." : "保存并重建候选"}
+                      </Button>
+                    </div>
                   </div>
+                ) : (
+                  tool.description_override && (
+                    <div className="rounded-lg border border-[#E8CFC2] bg-[#FCF6F2] p-3">
+                      <div className="font-medium text-[#9E4420]">人工覆盖描述</div>
+                      <p className="mt-1 leading-relaxed text-[#2F2C27]">{tool.effective_description}</p>
+                    </div>
+                  )
                 )}
               </section>
 

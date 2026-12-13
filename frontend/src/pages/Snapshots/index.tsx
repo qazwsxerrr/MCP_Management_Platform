@@ -20,6 +20,7 @@ import {
 export function SnapshotsPage() {
   const qc = useQueryClient();
   const [confirmTarget, setConfirmTarget] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ version: string; isPublished: boolean; isPendingCandidate: boolean } | null>(null);
   const [lastRollback, setLastRollback] = useState<RollbackResponse | null>(null);
 
   const snapshotsQuery = useQuery({
@@ -48,8 +49,10 @@ export function SnapshotsPage() {
   const deleteMutation = useMutation({
     mutationFn: (indexVersion: string) => governanceApi.deleteSnapshot(indexVersion),
     onSuccess: (res) => {
+      setDeleteTarget(null);
       qc.invalidateQueries({ queryKey: ["snapshots"] });
-      toast.success(`已删除候选快照 ${res.index_version}`);
+      qc.invalidateQueries({ queryKey: ["releases"] });
+      toast.success(`已删除快照 ${res.index_version}`);
     },
     onError: (err) => {
       toast.error(formatApiError(err));
@@ -212,14 +215,28 @@ export function SnapshotsPage() {
                         <RotateCcw className="h-3 w-3" />
                         回滚版本
                       </Button>
-                      {!snap.is_active && !snap.is_published && !snap.is_pending_candidate && (
+                      {!snap.is_active && !snap.is_previous && (
                         <Button
                           type="button"
                           variant="ghost"
                           size="xs"
                           disabled={deleteMutation.isPending}
-                          onClick={() => deleteMutation.mutate(snap.index_version)}
-                          title="删除未发布快照"
+                          onClick={() =>
+                            snap.is_published || snap.is_pending_candidate
+                              ? setDeleteTarget({
+                                  version: snap.index_version,
+                                  isPublished: Boolean(snap.is_published),
+                                  isPendingCandidate: Boolean(snap.is_pending_candidate),
+                                })
+                              : deleteMutation.mutate(snap.index_version)
+                          }
+                          title={
+                            snap.is_published
+                              ? "删除已发布历史快照"
+                              : snap.is_pending_candidate
+                                ? "删除待发布候选快照（同时清理关联待发布批次）"
+                                : "删除未发布快照"
+                          }
                         >
                           <Trash2 className="h-3 w-3 text-[#B9382C]" />
                         </Button>
@@ -232,6 +249,37 @@ export function SnapshotsPage() {
           </tbody>
         </table>
       </div>
+
+      {/* 删除已发布历史确认弹窗 */}
+      <Dialog open={Boolean(deleteTarget)} onOpenChange={(o) => !o && setDeleteTarget(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{deleteTarget?.isPendingCandidate ? "确认删除待发布候选" : "确认删除历史快照"}</DialogTitle>
+            <DialogDescription>
+              {deleteTarget?.isPendingCandidate
+                ? "删除后将同时清理关联的待发布批次及未发布评测记录。"
+                : "删除后将无法再回滚至此历史版本。"}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="mt-4 rounded-lg border border-[#EAE6DF] bg-[#FAF8F4] p-3 text-xs font-mono">
+            <div className="font-semibold text-[#B9382C]">待删除版本：{deleteTarget?.version}</div>
+          </div>
+          {deleteMutation.error && <ErrorAlert error={deleteMutation.error} title="删除失败" className="mt-3" />}
+          <div className="mt-5 flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setDeleteTarget(null)}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deleteMutation.isPending || !deleteTarget}
+              onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget.version)}
+            >
+              {deleteMutation.isPending ? "删除中..." : "确认删除"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* 回滚确认弹窗 */}
       <Dialog open={Boolean(confirmTarget)} onOpenChange={(o) => !o && setConfirmTarget(null)}>

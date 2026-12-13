@@ -357,8 +357,9 @@ async def stage_description_override(
 
 
 async def prune_old_snapshots(pool: AsyncConnectionPool, *, protected: Sequence[str], keep_recent: int = 5) -> int:
-    """在同一事务中与正式发布共用 gateway_runtime_state 行锁，原子核对受保护版本并清理过期未发布候选快照。"""
+    """在同一事务中与正式发布共用 gateway_runtime_state 行锁，保留受保护版本及最近 keep_recent 个已发布正式版/快照，清理其余旧快照。"""
     base_keep = {v for v in protected if v} | {DEFAULT_SEED_INDEX_VERSION}
+    recent_limit = max(1, int(keep_recent))
     async with pool.connection() as conn:
         async with conn.transaction():
             keep = set(base_keep)
@@ -374,8 +375,13 @@ async def prune_old_snapshots(pool: AsyncConnectionPool, *, protected: Sequence[
                 if state_row.get("prev_index_version"):
                     keep.add(str(state_row["prev_index_version"]))
 
-            pub_rows = await (await conn.execute("SELECT index_version FROM published_index_version;")).fetchall()
-            keep.update(str(r["index_version"]) for r in pub_rows)
+            pub_rows = await (
+                await conn.execute(
+                    "SELECT index_version FROM published_index_version ORDER BY COALESCE(last_activated_at, promoted_at) DESC, promoted_at DESC;"
+                )
+            ).fetchall()
+            pub_set = {str(r["index_version"]) for r in pub_rows}
+            keep.update(str(r["index_version"]) for r in pub_rows[:recent_limit])
             pending_rows = await (
                 await conn.execute(
                     "SELECT current_candidate_version FROM release_batch WHERE current_candidate_version IS NOT NULL AND status IN ('syncing', 'staged');"
@@ -388,21 +394,19 @@ async def prune_old_snapshots(pool: AsyncConnectionPool, *, protected: Sequence[
                     "SELECT index_version FROM tool_index_snapshot GROUP BY index_version ORDER BY MAX(created_at) DESC;"
                 )
             ).fetchall()
-            keep.update(str(r["index_version"]) for r in rows[: max(1, keep_recent)])
+            unpub_rows = [str(r["index_version"]) for r in rows if str(r["index_version"]) not in pub_set]
+            keep.update(unpub_rows[:recent_limit])
             stale = [str(r["index_version"]) for r in rows if str(r["index_version"]) not in keep]
             if not stale:
                 return 0
 
-            # 删除语句自身再次排除正式版本、上一版本、默认种子版与全部已发布历史版本作为数据库层兜底
+            # 删除语句自身再次排除当前线上版、上一正式版、默认种子版与待处理批次候选作为数据库层兜底
             deleted_rows = await (
                 await conn.execute(
                     """
                     DELETE FROM tool_index_snapshot s
                     WHERE s.index_version = ANY(%s::text[])
                       AND s.index_version <> %s
-                      AND NOT EXISTS (
-                          SELECT 1 FROM published_index_version p WHERE p.index_version = s.index_version
-                      )
                       AND NOT EXISTS (
                           SELECT 1 FROM gateway_runtime_state g
                           WHERE g.id = 1
@@ -418,4 +422,10 @@ async def prune_old_snapshots(pool: AsyncConnectionPool, *, protected: Sequence[
                     (stale, DEFAULT_SEED_INDEX_VERSION),
                 )
             ).fetchall()
-            return len({str(r["index_version"]) for r in deleted_rows})
+            deleted_versions = sorted({str(r["index_version"]) for r in deleted_rows})
+            if deleted_versions:
+                await conn.execute(
+                    "DELETE FROM published_index_version WHERE index_version = ANY(%s::text[]);",
+                    (deleted_versions,),
+                )
+            return len(deleted_versions)

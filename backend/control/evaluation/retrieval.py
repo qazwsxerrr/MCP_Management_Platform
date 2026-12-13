@@ -605,7 +605,15 @@ async def run_replay_evaluation(
                     if (exec_res.timings_ms or {}).get(k) is not None:
                         bucket.append(float(exec_res.timings_ms[k]))
                 recalled, empty_recall = _extract_recalled_from_payload(exec_res.payload)
-                row_out = _make_eval_row(case, trace_id=trace_id, total_ms=elapsed_ms, search_calls=[sargs], recalled_tools=recalled, empty_recall=empty_recall)
+                expected_set = set(case.get("expected_tools") or ())
+                compact_diag = [
+                    d for d in (exec_res.diagnostics or ())
+                    if d.get("selected") or d.get("tool_name") in expected_set
+                ]
+                row_out = _make_eval_row(
+                    case, trace_id=trace_id, total_ms=elapsed_ms, search_calls=[sargs],
+                    recalled_tools=recalled, empty_recall=empty_recall, extra={"diagnostics": compact_diag},
+                )
             completed += 1
             await emit_eval_event(
                 on_event, "eval_replay_progress",

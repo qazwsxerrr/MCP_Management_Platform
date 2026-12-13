@@ -18,6 +18,7 @@ import {
   governanceApi,
   type BaselineItem,
   type EvalCaseResult,
+  type EvalDiagnosticItem,
   type GateJobResult,
   type LlmTrace,
   type ReleaseBatchDetail,
@@ -72,7 +73,27 @@ interface UnifiedCaseRow {
   reason: string;
   isRegressed: boolean;
   isMissed: boolean;
+  searchCalls: Array<Record<string, unknown>>;
+  skippedLlmSearch: boolean;
+  recalledTools: string[];
+  baselineRecalled: string[];
+  diagnostics: EvalDiagnosticItem[];
 }
+
+const CASE_KIND_LABELS: Record<string, string> = {
+  positive: "正例",
+  out_of_scope: "域外反例",
+  permission: "权限负例",
+  tenant: "租户负例",
+};
+
+const DROP_REASON_LABELS: Record<string, string> = {
+  below_min_rerank_score: "低于重排最低阈值",
+  below_relative_ratio: "低于相对比例阈值",
+  mmr_dropped: "MMR 去重淘汰",
+  truncated_top_k: "Top-K 截断",
+  rrf_truncated: "RRF 粗排截断",
+};
 
 export function GateDashboard({
   release,
@@ -171,6 +192,11 @@ export function GateDashboard({
         reason,
         isRegressed: true,
         isMissed: rc.kind === "positive" && rc.candidate_rank === null,
+        searchCalls: full?.search_calls ?? [],
+        skippedLlmSearch: Boolean(full?.skipped_llm_search),
+        recalledTools: full?.recalled_tools ?? rc.candidate_recalled ?? [],
+        baselineRecalled: rc.baseline_recalled ?? [],
+        diagnostics: full?.diagnostics ?? [],
       };
     });
 
@@ -183,7 +209,11 @@ export function GateDashboard({
       let reason = "通过";
       if (r.leaked_tools.length > 0) reason = `泄漏: ${r.leaked_tools.join(", ")}`;
       else if (r.kind === "positive" && !r.hit) {
-        reason = r.recalled_tools.length > 0 ? `召回 ${r.recalled_tools[0]}` : "空召回";
+        reason = r.skipped_llm_search
+          ? "未调 search_tools"
+          : r.recalled_tools.length > 0
+            ? `召回 ${r.recalled_tools[0]}`
+            : "空召回";
       } else if (r.kind === "out_of_scope" && !r.empty_recall) {
         reason = `误召回 ${r.recalled_tools[0] ?? ""}`;
       } else if (regMatch) {
@@ -205,6 +235,11 @@ export function GateDashboard({
         reason,
         isRegressed: regressedIds.has(r.id),
         isMissed,
+        searchCalls: r.search_calls ?? [],
+        skippedLlmSearch: Boolean(r.skipped_llm_search),
+        recalledTools: r.recalled_tools ?? [],
+        baselineRecalled: regMatch?.baselineRecalled ?? [],
+        diagnostics: r.diagnostics ?? [],
       };
     });
 
@@ -277,12 +312,16 @@ export function GateDashboard({
   const isDebugRun = gateResult?.run_kind === "debug_sample" || gateResult?.is_release_eligible === false;
 
   const recallDelta = gate?.deltas?.recall_at_k;
+  const recallThreshold = gate?.deltas?.recall_at_k_threshold ?? null;
   const mrrDelta = gate?.deltas?.mrr;
   const mrrAbsDrop =
     gate?.deltas?.mrr_abs_drop ??
     (mrrDelta !== null && mrrDelta !== undefined ? Number((-mrrDelta).toFixed(4)) : null);
   const effMaxMrrDrop = gate?.deltas?.max_mrr_drop ?? maxMrrDrop;
-  const recallOk = recallDelta === null || recallDelta === undefined || recallDelta >= 0;
+  const recallOk =
+    recallThreshold !== null && summary?.recall_at_k !== null && summary?.recall_at_k !== undefined
+      ? summary.recall_at_k + 1e-9 >= recallThreshold
+      : recallDelta === null || recallDelta === undefined || recallDelta >= 0;
   const mrrOk = mrrAbsDrop === null || mrrAbsDrop <= effMaxMrrDrop + 1e-9;
   const leaks = gate?.deltas?.access_leaks ?? summary?.access_leaks ?? 0;
   const accessVerified = summary?.access_zero_leak_verified ?? leaks === 0;
@@ -449,6 +488,7 @@ export function GateDashboard({
           </div>
           <div className="mt-1 text-xs text-[#8A8479]">
             基线 {formatPct(effBaseSummary?.recall_at_k)} ({basePos ?? "—"}正例/{effBaseSummary?.cases ?? "—"}题) → 候选 {formatPct(summary?.recall_at_k)} ({candPos ?? "—"}正例/{summary?.cases ?? "—"}题)
+            {recallThreshold !== null ? ` · 门槛 ≥ ${formatPct(recallThreshold)}` : ""}
           </div>
         </div>
 
@@ -855,7 +895,9 @@ function CaseRow({
           </div>
         </td>
         <td className="py-3 pr-3">
-          {row.targetTool ? (
+          {row.kind === "out_of_scope" ? (
+            <Badge variant="neutral" className="text-[10px]">域外反例（期望空）</Badge>
+          ) : row.targetTool ? (
             <code className="rounded bg-[#F5F2EC] px-1.5 py-0.5 font-mono text-[11px] text-[#3E3B36]">
               {row.targetTool}
             </code>
@@ -892,6 +934,37 @@ function CaseRow({
         <tr>
           <td colSpan={5} className="bg-[#FAF8F4] px-6 py-4">
             <div className="space-y-2.5">
+              <div className="space-y-1 rounded-md border border-[#EAE6DF] bg-white px-3 py-2 font-mono text-[11px] text-[#4D4942]">
+                <div>
+                  <span className="text-[#1F1E1C]">{row.id}</span> · {CASE_KIND_LABELS[row.kind] ?? row.kind}
+                  {row.skippedLlmSearch ? (
+                    <span className="ml-2 text-[#B9382C]">LLM 未触发 search_tools</span>
+                  ) : row.searchCalls[0] ? (
+                    <span className="ml-2">
+                      task=&quot;{String(row.searchCalls[0].task ?? "")}&quot; entity=&quot;{String(row.searchCalls[0].entity ?? "")}&quot; action={String(row.searchCalls[0].action ?? "any")}
+                      {row.searchCalls[0].category ? ` category=${String(row.searchCalls[0].category)}` : ""}
+                    </span>
+                  ) : null}
+                </div>
+                <div>
+                  召回：{row.recalledTools.length > 0 ? row.recalledTools.map((t, i) => `${i + 1}.${t}`).join("  ") : "空召回"}
+                  {row.baselineRecalled.length > 0 && ` | 基线：${row.baselineRecalled.map((t, i) => `${i + 1}.${t}`).join(" ")}`}
+                </div>
+                {row.diagnostics.length > 0 && (
+                  <div className="text-[#6A665E]">
+                    诊断：
+                    {row.diagnostics.map((d) => {
+                      const status = d.selected ? "命中" : (d.drop_reason && DROP_REASON_LABELS[d.drop_reason]) || d.drop_reason || "淘汰";
+                      return `${d.tool_name}(D:${d.dense_rank ?? "-"} B:${d.bm25_rank ?? "-"} R:${d.rerank_score ?? "-"} ${status})`;
+                    }).join("；")}
+                    {row.expectedTools
+                      .filter((exp) => !row.diagnostics.some((d) => d.tool_name === exp))
+                      .map((exp) => `；${exp}(未进粗排)`)
+                      .join("")}
+                  </div>
+                )}
+              </div>
+
               <div className="flex items-center gap-3">
                 <span className="w-14 shrink-0 text-xs text-[#6A665E]">覆盖描述</span>
                 <div className="flex-1 space-y-2">

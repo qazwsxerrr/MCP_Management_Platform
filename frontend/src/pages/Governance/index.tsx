@@ -112,20 +112,30 @@ export function GovernancePage() {
   const syncResult = releaseDetail?.diff_summary && Object.keys(releaseDetail.diff_summary).length > 0 ? (releaseDetail.diff_summary as SyncJobResult) : null;
 
   // 实时同步进度从 SSE 事件投影；同步完成或切换批次后一律以 React Query 后端批次结果为准
-  const { streamTools, activeLlmTool, fetchedInfo } = useMemo(() => {
+  const { streamTools, activeLlmTool, fetchedInfo, syncPhase } = useMemo(() => {
     const toolsByName = new Map<string, SyncToolDetail>();
     let activeTool: { index: number; total: number; tool_name: string } | null = null;
     let fetched: Record<string, unknown> | null = null;
+    let phase: 1 | 2 | 3 = 1;
     for (const ev of syncStream.events) {
-      if (ev.event === "downstream_fetched") fetched = ev.payload;
-      else if (ev.event === "tool_llm_start") activeTool = { index: Number(ev.payload.index ?? 0), total: Number(ev.payload.total ?? 0), tool_name: String(ev.payload.tool_name ?? "") };
-      else if (ev.event === "tool_processed") {
+      if (ev.event === "downstream_fetched") {
+        fetched = ev.payload;
+        phase = 2;
+      } else if (ev.event === "tool_llm_start") {
+        activeTool = { index: Number(ev.payload.index ?? 0), total: Number(ev.payload.total ?? 0), tool_name: String(ev.payload.tool_name ?? "") };
+        phase = 2;
+      } else if (ev.event === "tool_processed") {
         const detail = ev.payload.detail as SyncToolDetail | undefined;
         if (detail) toolsByName.set(detail.tool_name, detail);
         activeTool = null;
+        const idx = Number(ev.payload.index ?? 0);
+        const total = Number(ev.payload.total ?? 0);
+        phase = total > 0 && idx >= total ? 3 : 2;
+      } else if (ev.event === "embedding_done" || ev.event === "snapshot_staged" || ev.step === 3) {
+        phase = 3;
       }
     }
-    return { streamTools: Array.from(toolsByName.values()), activeLlmTool: syncStream.running ? activeTool : null, fetchedInfo: fetched };
+    return { streamTools: Array.from(toolsByName.values()), activeLlmTool: syncStream.running ? activeTool : null, fetchedInfo: fetched, syncPhase: phase };
   }, [syncStream.events, syncStream.running]);
 
   const liveTools = useMemo(() => (syncStream.running || !syncResult ? streamTools : syncResult.tool_details ?? []), [syncStream.running, streamTools, syncResult]);
@@ -205,7 +215,13 @@ export function GovernancePage() {
         onComplete: (payload, active) => {
           const res = payload as unknown as SyncJobResult;
           const rid = res.release_id ?? relId;
-          invalidate([...(rid ? [["release", rid]] : []), ["releases"], ["snapshots"], ["tools"]]);
+          if (!res.candidate_version) {
+            hydratedReleaseRef.current = null;
+            setReleaseParam(null);
+            invalidate([["releases"], ["snapshots"], ["tools"]]);
+          } else {
+            invalidate([...(rid ? [["release", rid]] : []), ["releases"], ["snapshots"], ["tools"]]);
+          }
           if (!silent && active) toast.success(res.candidate_version ? `同步完成：${res.candidate_version}` : "同步完成：无工具变更");
         },
         onJobError: (msg, active) => {
@@ -213,7 +229,7 @@ export function GovernancePage() {
           if (!silent && active) toast.error(msg);
         },
       }),
-    [invalidate, syncStream.attach],
+    [invalidate, setReleaseParam, syncStream.attach],
   );
 
   const attachGateJob = useCallback(
@@ -352,9 +368,9 @@ export function GovernancePage() {
   const gateBlocked = Boolean(gateResult && !gateResult.gate?.passed && gateResult.index_version === candidateVersion);
 
   const stepStates: Record<StepId, StepVisualState> = {
-    1: syncRunning ? "active" : releaseDetail && releaseDetail.status !== "syncing" ? "done" : "idle",
-    2: !hasCandidate ? "locked" : currentStep === 2 ? "active" : "done",
-    3: !hasCandidate ? "locked" : currentStep === 3 ? "active" : "done",
+    1: syncRunning ? (syncPhase > 1 ? "done" : "active") : releaseDetail && releaseDetail.status !== "syncing" ? "done" : "idle",
+    2: syncRunning ? (syncPhase < 2 ? "locked" : syncPhase === 2 ? "active" : "done") : !hasCandidate ? "locked" : currentStep === 2 ? "active" : "done",
+    3: syncRunning ? (syncPhase < 3 ? "locked" : "active") : !hasCandidate ? "locked" : currentStep === 3 ? "active" : "done",
     4: gateRunning ? "active" : canPromoteBackend || isPublished ? "done" : gateBlocked || releaseDetail?.interrupted_stage === "eval" ? "blocked" : hasCandidate ? "idle" : "locked",
     5: isPublished || promoteReceipt ? "done" : canPromoteBackend ? (currentStep === 5 ? "active" : "idle") : "locked",
   };
@@ -375,12 +391,12 @@ export function GovernancePage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-[24px] font-semibold tracking-tight text-[#1F1E1C]">{STEP_TITLES[currentStep]}</h1>
+          <h1 className="text-[24px] font-semibold tracking-tight text-[#1F1E1C]">{STEP_TITLES[syncRunning && currentStep === 1 ? syncPhase : currentStep]}</h1>
           {(releasesQuery.data?.releases?.length ?? 0) > 0 && (
             <NativeSelect
               value={selectedReleaseId ?? ""}
               onChange={(e) => { hydratedReleaseRef.current = null; setReleaseParam(e.target.value || null); }}
-              className="h-8 max-w-xs font-mono text-xs"
+              className="h-8 min-w-[26rem] max-w-[36rem] font-mono text-xs"
             >
               {(releasesQuery.data?.releases ?? []).map((r) => (
                 <option key={r.release_id} value={r.release_id}>
@@ -498,7 +514,11 @@ export function GovernancePage() {
       )}
 
       <div className="border-b border-[#EFECE5] pb-4">
-        <StepBar currentStep={currentStep} states={stepStates} onSelectStep={(step) => stepStates[step] !== "locked" && setCurrentStep(step)} />
+        <StepBar
+          currentStep={syncRunning && currentStep === 1 ? syncPhase : currentStep}
+          states={stepStates}
+          onSelectStep={(step) => stepStates[step] !== "locked" && !(syncRunning && (step === 2 || step === 3)) && setCurrentStep(step)}
+        />
       </div>
 
       {currentStep === 1 && (
@@ -779,7 +799,21 @@ export function GovernancePage() {
         open={serverDialogOpen} onOpenChange={setServerDialogOpen} submitLabel="注册并拉取"
         onSaved={(srv) => { setTargetServerName(srv.server_name); startSyncMutation.mutate(srv.server_name); }}
       />
-      <ToolReviewDrawer tool={reviewTool} open={Boolean(reviewTool)} onOpenChange={(o) => !o && setReviewTool(null)} />
+      <ToolReviewDrawer
+        tool={reviewTool}
+        open={Boolean(reviewTool)}
+        onOpenChange={(o) => !o && setReviewTool(null)}
+        releaseId={selectedReleaseId}
+        candidateVersion={candidateVersion}
+        readOnly={isPublished}
+        onDescriptionSaved={(res) => {
+          setReviewTool((prev) =>
+            prev && prev.tool_name === res.tool_name
+              ? { ...prev, description_override: res.description_override, effective_description: res.effective_description }
+              : prev,
+          );
+        }}
+      />
     </div>
   );
 }
