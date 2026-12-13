@@ -230,8 +230,8 @@ async def ensure_tables(pool, embedding_dim: int) -> None:
         "CREATE INDEX IF NOT EXISTS idx_policy_subject ON policy (subject_type, subject_id);",
     ]
     async with pool.connection() as conn:
-        async with conn.transaction():
-            for stmt in ddl_statements:
+        for stmt in ddl_statements:
+            async with conn.transaction():
                 await conn.execute(stmt)
     logger.info("PostgreSQL 核心权威表（含 runtime_state / published_index_version / jwt_revocation）校验/创建完成 (embedding_dim={})", embedding_dim)
 

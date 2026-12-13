@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
+from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 from fastmcp.client.transports import SSETransport, StreamableHttpTransport
@@ -12,6 +13,17 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field
 
 from backend.core.settings import get_settings
+
+
+def resolve_transport_url(url: str) -> str:
+    """按 DOWNSTREAM_ENDPOINT_OVERRIDES（精确 host:port 映射）解析容器内直连地址，不改 PG 权威 URL。"""
+    raw = get_settings().downstream_endpoint_overrides.strip()
+    if not raw:
+        return url
+    overrides = {s.strip().lower(): d.strip() for item in raw.split(",") if "=" in item for s, d in [item.split("=", 1)] if s.strip() and d.strip()}
+    parts = urlsplit(url)
+    target = overrides.get(parts.netloc.lower())
+    return urlunsplit((parts.scheme, target, parts.path, parts.query, parts.fragment)) if target else url
 
 
 class GatewayPolicyConfig(BaseModel):
@@ -55,7 +67,7 @@ class MCPServerConfig(BaseModel):
     ) -> SSETransport | StreamableHttpTransport:
         """按配置的传输协议构造 FastMCP 客户端 Transport（唯一构造点）。"""
         cls = SSETransport if self.transport == "sse" else StreamableHttpTransport
-        return cls(url=self.url, headers=headers)
+        return cls(url=resolve_transport_url(self.url), headers=headers)
 
 
 class MCPServersFileConfig(BaseModel):
@@ -81,8 +93,8 @@ def get_gateway_policy_config() -> GatewayPolicyConfig:
     return load_mcp_servers_config().gateway
 
 
-async def list_registered_servers(pool: AsyncConnectionPool) -> list[dict]:
-    """读取全部已注册下游 MCP 服务及正式已发布工具数量统计（只读）。"""
+async def list_registered_servers(pool: AsyncConnectionPool, *, conn: Any | None = None) -> list[dict]:
+    """读取全部已注册下游 MCP 服务及正式已发布工具数量统计（只读，可复用既有事务连接）。"""
     sql = """
         SELECT s.server_name, s.display_name, s.transport, s.url, s.is_enabled, s.timeout_sec, s.description,
                COUNT(t.tool_name) FILTER (WHERE t.is_published)::int AS total_tools,
@@ -92,8 +104,10 @@ async def list_registered_servers(pool: AsyncConnectionPool) -> list[dict]:
         GROUP BY s.server_name
         ORDER BY s.server_name;
     """
-    async with pool.connection() as conn:
+    if conn is not None:
         return list(await (await conn.execute(sql)).fetchall())
+    async with pool.connection() as pooled_conn:
+        return list(await (await pooled_conn.execute(sql)).fetchall())
 
 
 async def get_server_by_name(pool: AsyncConnectionPool, server_name: str) -> MCPServerConfig | None:

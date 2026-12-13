@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import uuid
@@ -27,10 +28,9 @@ from backend.core.database import (
     create_redis_client,
     create_reranker,
     ensure_selector_event_loop_on_windows,
-    get_runtime_state,
 )
 from backend.core.logging import set_trace_id, setup_logging
-from backend.core.server_registry import get_gateway_policy_config, list_registered_servers
+from backend.core.server_registry import get_gateway_policy_config
 from backend.core.settings import get_settings
 from backend.gateway.auth import DEFAULT_TENANT_ID, build_jwt_verifier
 from backend.gateway.hot_reload import GatewayRuntimeReloader
@@ -85,16 +85,26 @@ def _current_service(ctx: Context = CurrentContext()) -> GatewayService:
     return ctx.lifespan_context["service"]
 
 
-def create_gateway_mcp() -> FastMCP:
-    """构建无状态 FastMCP 网关实例。"""
+def create_gateway_mcp(
+    *,
+    reconcile_interval_sec: float | None = None,
+    enable_pubsub: bool = True,
+) -> FastMCP:
+    """构建无状态 FastMCP 网关实例（独立管理 PG/Redis 连接池、本地正式配置视图、推送监听与定期全量核对）。"""
     active_service: GatewayService | None = None
+    active_reloader: GatewayRuntimeReloader | None = None
 
     @asynccontextmanager
     async def gateway_lifespan(_server: FastMCP):
-        nonlocal active_service
+        nonlocal active_service, active_reloader
         settings = get_settings()
         setup_logging(settings.log_level)
         policy_cfg = get_gateway_policy_config()
+        eff_reconcile = (
+            settings.gateway_reconcile_interval_sec
+            if reconcile_interval_sec is None
+            else float(reconcile_interval_sec)
+        )
 
         pool = await create_pg_pool(settings)
         redis_client = await create_redis_client(settings)
@@ -102,30 +112,42 @@ def create_gateway_mcp() -> FastMCP:
         policy_engine = PolicyEngine(pool, redis_client)
         reloader: GatewayRuntimeReloader | None = None
         try:
-            active_service = GatewayService(
+            service = GatewayService(
                 pool=pool,
                 redis_client=redis_client,
                 embeddings=create_embeddings(settings),
                 reranker=reranker,
                 policy=policy_cfg,
                 policy_engine=policy_engine,
+                require_published_view=True,
             )
             reloader = GatewayRuntimeReloader(
+                pool=pool,
+                redis_client=redis_client,
+                policy=policy_cfg,
                 policy_engine=policy_engine,
-                metadata_cache=active_service.metadata_cache,
+                synonyms=service.retriever.synonyms,
+                reconcile_interval_sec=eff_reconcile,
+                enable_pubsub=enable_pubsub,
             )
-            await reloader.start()
-            runtime_state = await get_runtime_state(pool, redis_client)
+            # 独立启动先从 PostgreSQL 校验并装载有效正式快照、确认订阅后再暴露服务
+            initial_view = await reloader.start()
+            service.attach_view_provider(lambda: reloader.current_view)
+            active_service = service
+            active_reloader = reloader
             logger.info(
-                "MCP 无状态网关生命周期初始化完成 (active={}, reg={}, perm={}, rerank_model={})",
-                runtime_state.active_index_version,
-                runtime_state.registry_version,
-                runtime_state.perm_version,
+                "MCP 无状态网关生命周期初始化完成 (active={}, reg={}, perm={}, published_tools={}, reconcile={}s, rerank_model={})",
+                initial_view.state.active_index_version,
+                initial_view.state.registry_version,
+                initial_view.state.perm_version,
+                len(initial_view.tools),
+                eff_reconcile,
                 settings.rerank_model,
             )
-            yield {"service": active_service}
+            yield {"service": active_service, "reloader": active_reloader}
         finally:
             active_service = None
+            active_reloader = None
             if reloader is not None:
                 await reloader.stop()
             await reranker.aclose()
@@ -230,41 +252,54 @@ def create_gateway_mcp() -> FastMCP:
         except Exception as exc:
             errors["redis"] = f"{type(exc).__name__}: {exc}"
 
-        all_ok = pg_ok and redis_ok
+        view = active_reloader.current_view if active_reloader is not None else None
+        if view is None:
+            errors["config"] = "网关尚未装载有效正式配置视图"
+        sync_status = active_reloader.sync_channel_status() if active_reloader is not None else {"healthy": False, "last_error": "reloader_uninitialized"}
+        sync_ok = bool(sync_status["healthy"])
+        if not sync_ok:
+            errors["sync_channel"] = sync_status.get("last_error") or "配置同步通道异常"
+
+        all_ok = pg_ok and redis_ok and (view is not None) and sync_ok
         return JSONResponse(
             {
-                "status": "ok" if all_ok else "degraded",
-                "gateway": "mcp-management-gateway",
-                "mode": "stateless_http",
-                "dependencies": {"postgres": pg_ok, "redis": redis_ok},
-                "errors": errors,
+                "status": "ok" if all_ok else "degraded", "gateway": "mcp-management-gateway", "mode": "stateless_http",
+                "dependencies": {"postgres": pg_ok, "redis": redis_ok}, "sync_channel": sync_status,
+                "runtime_state": view.state.to_dict() if view is not None else None,
+                "published_tool_count": len(view.tools) if view is not None else 0, "errors": errors,
             },
             status_code=200 if all_ok else 503,
         )
 
     @mcp.custom_route("/v1/servers", methods=["GET"])
     async def list_servers(_request: Request) -> JSONResponse:
-        if active_service is None:
-            raise RuntimeError("网关基础设施尚未初始化")
-        servers = await list_registered_servers(active_service.pool)
+        if active_service is None or active_reloader is None or active_reloader.current_view is None:
+            raise RuntimeError("网关正式配置视图尚未就绪")
+        servers = list(active_reloader.current_view.servers.values())
         return JSONResponse({"count": len(servers), "servers": servers})
 
     return mcp
 
 
-async def serve(host: str | None = None, port: int | None = None) -> None:
+async def serve(host: str | None = None, port: int | None = None, *, reconcile_interval_sec: float | None = None, enable_pubsub: bool = True) -> None:
     settings = get_settings()
     setup_logging(settings.log_level)
     bind_host, bind_port = host or settings.gateway_host, port or settings.gateway_port
     logger.info("启动无状态 MCP 网关: http://{}:{}/mcp (stateless_http=True)", bind_host, bind_port)
-    await create_gateway_mcp().run_http_async(
+    await create_gateway_mcp(reconcile_interval_sec=reconcile_interval_sec, enable_pubsub=enable_pubsub).run_http_async(
         transport="http", host=bind_host, port=bind_port, path="/mcp", stateless_http=True, show_banner=False
     )
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="独立启动无状态 FastMCP 数据面网关")
+    parser.add_argument("--host", default=None)
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--reconcile-interval", type=float, default=None)
+    parser.add_argument("--no-pubsub", action="store_true")
+    args = parser.parse_args()
     ensure_selector_event_loop_on_windows()
-    asyncio.run(serve())
+    asyncio.run(serve(host=args.host, port=args.port, reconcile_interval_sec=args.reconcile_interval, enable_pubsub=not args.no_pubsub))
 
 
 if __name__ == "__main__":

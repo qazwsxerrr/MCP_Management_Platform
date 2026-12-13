@@ -193,6 +193,9 @@ def main() -> None:
         roles = _parse_roles(args.roles)
 
         if args.watch:
+            if args.auto_promote:
+                parser.error("--watch 下游变更发现仅接入 04 候选治理流程，严禁配合 --auto-promote 自动发布")
+
             async def _on_staged(staged: dict[str, Any]) -> None:
                 if args.auto_gate and staged.get("candidate_version"):
                     passed, gate_out = await _run_auto_gate_and_optional_promote(
@@ -201,7 +204,7 @@ def main() -> None:
                         baseline=args.baseline,
                         extra_eval=args.extra_eval,
                         snapshot_path=args.snapshot_path,
-                        auto_promote=args.auto_promote,
+                        auto_promote=False,
                     )
                     print(f"[{'PASS' if passed else 'BLOCK'}] watch-gate: {json.dumps(gate_out, ensure_ascii=False)}")
 
@@ -211,9 +214,10 @@ def main() -> None:
                 disable_missing=args.disable_missing,
                 target_roles=roles,
                 max_cycles=args.max_cycles,
+                operator="cli:watch",
                 on_staged=_on_staged if args.auto_gate else None,
             )
-            print(f"[OK] watch 结束，共执行 {len(history)} 轮")
+            print(f"[OK] watch 结束" + (f"，共执行 {len(history)} 轮" if args.max_cycles is not None else ""))
             return 0
 
         default_export = args.export_eval or (Path(".cache/eval_sets") / f"candidate_{args.server}.json")

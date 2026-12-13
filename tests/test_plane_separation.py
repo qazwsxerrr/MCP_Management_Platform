@@ -444,10 +444,10 @@ async def test_candidate_snapshot_tool_is_isolated_from_online_gateway() -> None
         )
         assert shadow_tool not in _ranked_names(online_search)
 
-        # 线上 describe 与 call 均不能访问候选工具
+        # 线上 describe 与 call 均不能访问候选工具（PublishedConfigView 不装载待发候选 -> 完全不可见）
         online_desc = await dp_service.handle_describe_tool(tool_name=shadow_tool, identity=ident_common)
         assert online_desc["ok"] is False
-        assert online_desc["error_type"] == "disabled"
+        assert online_desc["error_type"] == "not_found"
 
         online_call = await dp_service.handle_call_tool(
             tool_name=shadow_tool,
@@ -455,7 +455,7 @@ async def test_candidate_snapshot_tool_is_isolated_from_online_gateway() -> None
             identity=ident_common,
         )
         assert online_call["ok"] is False
-        assert online_call["error_type"] == "disabled"
+        assert online_call["error_type"] == "not_found"
 
         # 控制面回放按候选授权可检索（common 可见，analyst 不可见）
         shadow_common = await cp_retriever.search_tools(

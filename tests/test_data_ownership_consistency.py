@@ -520,8 +520,8 @@ async def test_runtime_config_separation_across_promote_rollback_and_three_tools
         ident_common = RequestIdentity(user_id="u_common", user_roles=("common",), trace_id=f"tr_p2_c_{uuid.uuid4().hex[:6]}")
         ident_analyst = RequestIdentity(user_id="u_analyst", user_roles=("analyst",), trace_id=f"tr_p2_a_{uuid.uuid4().hex[:6]}")
 
-        assert (await gw.handle_describe_tool(tool_name=new_tool, identity=ident_common))["error_type"] == "disabled"
-        assert (await gw.handle_call_tool(tool_name=new_tool, args={"q": "x"}, identity=ident_common))["error_type"] == "disabled"
+        assert (await gw.handle_describe_tool(tool_name=new_tool, identity=ident_common))["error_type"] == "not_found"
+        assert (await gw.handle_call_tool(tool_name=new_tool, args={"q": "x"}, identity=ident_common))["error_type"] == "not_found"
         assert new_tool not in (await gw.handle_list_approval_metadata(ident_common))
 
         # 3. 候选构建之后，独立变更运行配置（零 Embedding）：
@@ -584,10 +584,10 @@ async def test_runtime_config_separation_across_promote_rollback_and_three_tools
         call_revoked = await gw.handle_call_tool(tool_name=tool_perm_cache, args={"path": "/a.md"}, identity=ident_common)
         assert call_revoked["ok"] is False and call_revoked["error_type"] == "forbidden"
 
-        # describe_tool（冷查 + 热命中本地缓存）与 search_tools 返回同一 cand_ver 的新描述，且禁用/收回权限的工具不出现
+        # describe_tool（直接命中本地 PublishedConfigView 正式视图）与 search_tools 返回同一 cand_ver 的新描述，且禁用/收回权限的工具不出现
         d1, st1, _, hit1 = await gw.retriever.describe_tool(tool_name=tool_desc_upd, identity=ident_common)
         d2, st2, _, hit2 = await gw.retriever.describe_tool(tool_name=tool_desc_upd, identity=ident_common)
-        assert st1 == "ok" and st2 == "ok" and hit1 is False and hit2 is True
+        assert st1 == "ok" and st2 == "ok" and hit1 is True and hit2 is True
         assert d1["description"] == updated_desc and d2["description"] == updated_desc
 
         search_meta = await gw.handle_search_tools(
@@ -644,12 +644,12 @@ async def test_runtime_config_separation_across_promote_rollback_and_three_tools
         assert after_rb[new_tool]["is_published"] is False
         assert new_tool_allow_cnt == 0
 
-        # 回滚后本地元数据缓存自动失效，describe_tool 立即恢复原版描述，且新工具退出正式集合不可见、不能通过启停复活
+        # 回滚后正式配置视图自动刷新，describe_tool 立即恢复原版描述，且新工具退出正式集合不可见、不能通过启停复活
         d3, st3, _, hit3 = await gw.retriever.describe_tool(tool_name=tool_desc_upd, identity=ident_common)
-        assert st3 == "ok" and hit3 is False and d3["description"] != updated_desc
+        assert st3 == "ok" and hit3 is True and d3["description"] != updated_desc
         ident_admin_rb = RequestIdentity(user_id="u_admin_rb", user_roles=("admin",), trace_id="tr_p2_rb_adm")
         _, st_new_rb, _, _ = await gw.retriever.describe_tool(tool_name=new_tool, identity=ident_admin_rb)
-        assert st_new_rb == "disabled"
+        assert st_new_rb == "not_found"
         with pytest.raises(ValueError, match="尚未正式发布"):
             await toggle_tool_enabled(new_tool, enabled=True, pool=pool, redis_client=redis_client)
     finally:

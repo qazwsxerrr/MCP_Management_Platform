@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 import redis.asyncio as aioredis
 from langchain_openai import OpenAIEmbeddings
@@ -11,14 +12,16 @@ from loguru import logger
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
-from backend.core.database import get_runtime_state
 from backend.core.server_registry import GatewayPolicyConfig, MCPServerConfig
-from backend.gateway.cache import MetadataLocalCache, ResultCacheManager
+from backend.gateway.cache import ResultCacheManager
 from backend.gateway.policy import PolicyEngine
 from backend.gateway.reranker import RerankerClient
 from backend.gateway.retriever import ActionFilter, DescribeSection, RequestIdentity, ToolRetriever
 from backend.gateway.router import forward_tool_call
 from backend.gateway.validator import validate_and_prepare_call
+
+if TYPE_CHECKING:
+    from backend.gateway.hot_reload import PublishedConfigView
 
 _INSERT_CALL_LOG_SQL = """
     INSERT INTO call_log (
@@ -43,13 +46,15 @@ class GatewayService:
         reranker: RerankerClient,
         policy: GatewayPolicyConfig,
         policy_engine: PolicyEngine,
+        view_provider: Callable[[], PublishedConfigView | None] | None = None,
+        require_published_view: bool = False,
     ) -> None:
         self.pool = pool
         self.redis = redis_client
         self.reranker = reranker
         self.policy = policy
         self.policy_engine = policy_engine
-        self.metadata_cache = MetadataLocalCache(ttl_sec=policy.meta_cache_ttl_sec)
+        self._view_provider = view_provider
         self.result_cache = ResultCacheManager(redis_client, enabled=policy.enable_result_cache)
         self.retriever = ToolRetriever(
             pool,
@@ -58,8 +63,13 @@ class GatewayService:
             reranker,
             policy,
             policy_engine,
-            metadata_cache=self.metadata_cache,
+            view_provider=view_provider,
+            require_published_view=require_published_view,
         )
+
+    def attach_view_provider(self, view_provider: Callable[[], PublishedConfigView | None] | None) -> None:
+        self._view_provider = view_provider
+        self.retriever.set_view_provider(view_provider)
 
     async def _log_call(
         self,
@@ -355,36 +365,24 @@ class GatewayService:
 
     async def handle_list_approval_metadata(self, identity: RequestIdentity) -> dict[str, dict[str, Any]]:
         """返回当前身份在正式版本下可见且启用工具的权威审批元数据（供 Agent 侧 HITL 使用）。"""
-        runtime_state = await get_runtime_state(self.pool, self.redis)
-        effective = await self.policy_engine.resolve_permissions(
+        published_view = await self.retriever.resolve_published_view()
+        effective = self.policy_engine.resolve_permissions_from_published(
+            state=published_view.state,
+            enabled_tools=published_view.enabled_tools_for_tenant(identity.tenant_id),
+            policies=published_view.policies,
             user_id=identity.user_id,
             roles=identity.user_roles,
             tenant_id=identity.tenant_id,
-            runtime_state=runtime_state,
         )
         if not effective.visible_tools:
             return {}
-        sql = """
-            SELECT s_idx.tool_name, s_idx.server_name, s_idx.category, t.require_approval
-            FROM tool_index_snapshot s_idx
-            JOIN tool_registry t ON t.tool_name = s_idx.tool_name
-            JOIN mcp_server s ON s.server_name = t.server_name
-            WHERE s_idx.index_version = %s
-              AND s_idx.change_type <> 'disabled'
-              AND t.is_published = TRUE
-              AND t.is_enabled = TRUE
-              AND s.is_enabled = TRUE
-              AND s_idx.tool_name = ANY(%s::text[]);
-        """
-        async with self.pool.connection() as conn:
-            rows = await (
-                await conn.execute(sql, (runtime_state.active_index_version, list(effective.visible_tools)))
-            ).fetchall()
-        return {
-            str(r["tool_name"]): {
-                "server_name": str(r["server_name"]),
-                "category": str(r["category"]),
-                "require_approval": bool(r["require_approval"]),
-            }
-            for r in rows
-        }
+        out: dict[str, dict[str, Any]] = {}
+        for tool_name in sorted(effective.visible_tools):
+            rec = published_view.tools.get(tool_name)
+            if rec and rec["is_published"] and rec["tool_enabled"] and rec["server_enabled"]:
+                out[tool_name] = {
+                    "server_name": str(rec["server_name"]),
+                    "category": str(rec["category"]),
+                    "require_approval": bool(rec["require_approval"]),
+                }
+        return out

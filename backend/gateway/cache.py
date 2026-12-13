@@ -1,4 +1,4 @@
-"""三层缓存精简组件：本地工具元数据 TTLCache、下游协议 CacheConfig 与结果缓存（含实体标签失效）。"""
+"""缓存组件：下游协议 CacheConfig（第①层）与结果缓存白名单及写后实体标签失效（第③层）。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from collections.abc import Mapping
 from typing import Any
 
 import redis.asyncio as aioredis
-from cachetools import TTLCache
 from fastmcp.client.client import CacheConfig
 
 RESULT_CACHE_PREFIX = "mcp:res:v1"
@@ -29,45 +28,6 @@ return deleted
 def build_downstream_cache_config() -> CacheConfig:
     """构造下游 MCP 元数据拉取协议缓存配置（遵守 ttlMs，强制 share_public=False 防跨租户串数据）。"""
     return CacheConfig(share_public=False, default_ttl_ms=0)
-
-
-class MetadataLocalCache:
-    """第①层：网关本地工具元数据缓存（按需缓存 tool_registry JOIN mcp_server 记录）。"""
-
-    def __init__(self, *, ttl_sec: float = 60.0, maxsize: int = 512) -> None:
-        self._enabled = ttl_sec > 0 and maxsize > 0
-        self._cache: TTLCache[tuple[str, str], dict[str, Any]] = TTLCache(
-            maxsize=max(1, maxsize), ttl=max(1.0, float(ttl_sec))
-        )
-        self._last_version: str | None = None
-        self.hits = 0
-        self.misses = 0
-
-    def _sync_version(self, registry_version: str) -> None:
-        if self._last_version is not None and self._last_version != registry_version:
-            self._cache.clear()
-        self._last_version = registry_version
-
-    def get(self, registry_version: str, tool_name: str) -> dict[str, Any] | None:
-        if not self._enabled:
-            self.misses += 1
-            return None
-        self._sync_version(registry_version)
-        rec = self._cache.get((registry_version, tool_name))
-        if rec is None:
-            self.misses += 1
-            return None
-        self.hits += 1
-        return dict(rec)
-
-    def set(self, registry_version: str, tool_name: str, record: Mapping[str, Any]) -> None:
-        if not self._enabled:
-            return
-        self._sync_version(registry_version)
-        self._cache[(registry_version, tool_name)] = dict(record)
-
-    def clear(self) -> None:
-        self._cache.clear()
 
 
 class ResultCacheManager:

@@ -1,23 +1,36 @@
 # PostgreSQL (ai-postgres) 与统一模型网关 (ai-litellm) 由公共基建栈 D:\ai_code\ai-infra 提供（共享 ai-infra-net）
-# 本项目通过 Docker Compose 统一编排：
-#   1. mcp-redis       (:6379) — 专属纯缓存 Redis（LRU 淘汰策略）
-#   2. mcp-platform    (:8000) — 4 合 1 统一平台（前端静态页 + /api/* + LangGraph + FastMCP /mcp）
-#   3. mcp-mock-fleet  (:8002) — 独立下游 100 工具 Mock MCP 容器（共享 Pod 网络，与宿主机共用 127.0.0.1:8002）
-#   4. mcp-demo        (:8003) — 可选 20 工具附加演示 MCP（docker compose --profile demo up -d 按需拉起）
+# 本项目通过 Docker Compose 实现控制面、数据面与下游 MCP 的完全进程/网络隔离：
+#   1. mcp-redis       (:6379) — 专属纯缓存与变更广播 Redis（LRU 淘汰策略）
+#   2. mcp-gateway     (内部 :8000) — 独立无状态数据面网关（仅从 PG 加载正式配置 + 推送/定期核对，不依赖控制面）
+#   3. mcp-control     (内部 :8005) — 独立控制面（官方 langgraph dev 托管前端静态页 + /api/* + 后台下游发现 + Agent Server）
+#   4. mcp-ingress     (:8000) — Nginx 统一对外入口（/mcp,/health,/v1/servers -> mcp-gateway；其余 -> mcp-control）
+#   5. mcp-mock-fleet  (:8002) — 独立下游 Mock MCP 容器（容器内服务名直连，同时保留宿主机 :8002 映射供本机测试）
+#   6. mcp-demo        (:8003) — 可选 20 工具附加演示 MCP（docker compose --profile demo up -d 按需拉起）
 
-x-app-common: &app-common
+x-platform-common: &platform-common
   image: mcp-management-platform:local
   restart: unless-stopped
   env_file:
     - .env
   volumes:
     - ./backend:/app/backend
-    - ./mock_fleet:/app/mock_fleet
     - ./config:/app/config
     - ./langgraph.json:/app/langgraph.json:ro
     - ./.cache:/app/.cache
-    - ./.langgraph_api:/app/.langgraph_api
     - ./logs:/app/logs
+
+x-mock-common: &mock-common
+  image: mcp-management-platform:local
+  pull_policy: never
+  restart: unless-stopped
+  environment:
+    - LOG_LEVEL=${LOG_LEVEL:-INFO}
+  volumes:
+    - ./mock_fleet:/app/mock_fleet
+    - ./backend:/app/backend:ro
+    - ./logs:/app/logs
+  networks:
+    - mcp-internal
 
 services:
   mcp-redis:
@@ -37,24 +50,19 @@ services:
       timeout: 5s
       retries: 10
 
-  mcp-platform:
-    <<: *app-common
+  mcp-gateway:
+    <<: *platform-common
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: mcp-platform
-    command: ["python", "-m", "backend.cli.dev", "--no-mock", "--host", "0.0.0.0", "--port", "8000"]
+    container_name: mcp-gateway
+    command: ["python", "-m", "backend.gateway.app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
       - DATABASE_HOST_OVERRIDE=ai-postgres
+      - DOWNSTREAM_ENDPOINT_OVERRIDES=127.0.0.1:8002=mcp-mock-fleet:8002,localhost:8002=mcp-mock-fleet:8002,127.0.0.1:8003=mcp-demo:8003,localhost:8003=mcp-demo:8003
       - REDIS_URL=redis://mcp-redis:6379/0
       - GATEWAY_HOST=0.0.0.0
       - GATEWAY_PORT=8000
-      - GATEWAY_MCP_URL=http://127.0.0.1:8000/mcp
-      - MOCK_MCP_URL=http://127.0.0.1:8002/mcp
-    ports:
-      - "127.0.0.1:8000:8000"
-      - "127.0.0.1:8002:8002"
-      - "127.0.0.1:8003:8003"
     networks:
       - mcp-internal
       - ai-infra-net
@@ -67,22 +75,79 @@ services:
           "CMD",
           "python",
           "-c",
-          "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8000/ok', timeout=3).status == 200 and urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200",
+          "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  mcp-control:
+    <<: *platform-common
+    pull_policy: never
+    container_name: mcp-control
+    command: ["langgraph", "dev", "--host", "0.0.0.0", "--port", "8005", "--no-browser", "--no-reload", "--allow-blocking"]
+    volumes:
+      - ./backend:/app/backend
+      - ./mock_fleet:/app/mock_fleet:ro
+      - ./config:/app/config
+      - ./langgraph.json:/app/langgraph.json:ro
+      - ./.cache:/app/.cache
+      - ./.langgraph_api:/app/.langgraph_api
+      - ./logs:/app/logs
+    environment:
+      - DATABASE_HOST_OVERRIDE=ai-postgres
+      - DOWNSTREAM_ENDPOINT_OVERRIDES=127.0.0.1:8002=mcp-mock-fleet:8002,localhost:8002=mcp-mock-fleet:8002,127.0.0.1:8003=mcp-demo:8003,localhost:8003=mcp-demo:8003
+      - REDIS_URL=redis://mcp-redis:6379/0
+      - WEB_API_HOST=0.0.0.0
+      - WEB_API_PORT=8005
+      - GATEWAY_MCP_URL=http://mcp-gateway:8000/mcp
+      - MOCK_MCP_URL=http://127.0.0.1:8002/mcp
+    networks:
+      - mcp-internal
+      - ai-infra-net
+    depends_on:
+      mcp-redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8005/ok', timeout=3).status == 200 and urllib.request.urlopen('http://127.0.0.1:8005/api/health', timeout=3).status == 200",
         ]
       interval: 10s
       timeout: 5s
       retries: 12
       start_period: 15s
 
+  mcp-ingress:
+    image: nginx:alpine
+    container_name: mcp-ingress
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./config/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - mcp-internal
+    depends_on:
+      mcp-gateway:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
   mcp-mock-fleet:
-    <<: *app-common
-    pull_policy: never
+    <<: *mock-common
     container_name: mcp-mock-fleet
     command: ["python", "-m", "mock_fleet.server", "--host", "0.0.0.0", "--port", "8002"]
-    network_mode: "service:mcp-platform"
-    depends_on:
-      mcp-platform:
-        condition: service_started
+    ports:
+      - "127.0.0.1:8002:8002"
     healthcheck:
       test:
         [
@@ -97,8 +162,7 @@ services:
       start_period: 5s
 
   mcp-demo:
-    <<: *app-common
-    pull_policy: never
+    <<: *mock-common
     profiles: ["demo"]
     container_name: mcp-demo
     command:
@@ -113,10 +177,8 @@ services:
         "--data",
         "/app/mock_fleet/fixtures/mock_tools_additional_20.json",
       ]
-    network_mode: "service:mcp-platform"
-    depends_on:
-      mcp-platform:
-        condition: service_started
+    ports:
+      - "127.0.0.1:8003:8003"
     healthcheck:
       test:
         [

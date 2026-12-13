@@ -92,7 +92,6 @@ class GovernanceJobManager:
         if exclusive_key:
             self._active_keys[exclusive_key] = resolved_job_id
 
-        self._prune_history()
         job.task = asyncio.create_task(self._execute(job, runner), name=resolved_job_id)
         return job
 
@@ -109,13 +108,16 @@ class GovernanceJobManager:
     async def _append_event(self, job: GovernanceJob, raw_event: dict[str, Any]) -> None:
         async with job.condition:
             seq = len(job.events) + 1
+            payload = raw_event.get("payload") or {}
+            if job.release_id is None and isinstance(payload, dict) and payload.get("release_id"):
+                job.release_id = str(payload["release_id"])
             enriched = {
                 "seq": seq,
                 "event": str(raw_event.get("event") or "log"),
                 "step": raw_event.get("step"),
                 "message": str(raw_event.get("message") or ""),
                 "timestamp": raw_event.get("timestamp") or datetime.now(timezone.utc).isoformat(),
-                "payload": raw_event.get("payload") or {},
+                "payload": payload,
             }
             job.events.append(enriched)
             job.condition.notify_all()
@@ -129,6 +131,9 @@ class GovernanceJobManager:
             job.result = result
             job.status = "completed"
             job.finished_at = datetime.now(timezone.utc).isoformat()
+            if job.job_type == "sync" and isinstance(result, dict) and result.get("skipped") and not job.release_id:
+                self._jobs.pop(job.job_id, None)
+                return
             await self._append_event(
                 job,
                 {
@@ -138,6 +143,11 @@ class GovernanceJobManager:
                     "payload": result,
                 },
             )
+        except asyncio.CancelledError:
+            job.status = "failed"
+            job.finished_at = datetime.now(timezone.utc).isoformat()
+            job.error = {"error_type": "CancelledError", "message": "任务已取消"}
+            raise
         except Exception as exc:
             logger.exception("治理任务执行失败 [job_id={}, type={}, target={}]", job.job_id, job.job_type, job.target)
             err = {"error_type": type(exc).__name__, "message": str(exc)}
@@ -154,6 +164,7 @@ class GovernanceJobManager:
                 },
             )
         finally:
+            self._prune_history()
             if job.exclusive_key and self._active_keys.get(job.exclusive_key) == job.job_id:
                 self._active_keys.pop(job.exclusive_key, None)
             async with job.condition:

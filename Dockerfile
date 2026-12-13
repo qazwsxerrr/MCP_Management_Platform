@@ -42,6 +42,6 @@ COPY --from=frontend-builder /build/frontend/dist ./frontend/dist
 
 RUN pip install -e . --no-deps --no-build-isolation
 
-EXPOSE 8000 8002 8003
+EXPOSE 8000 8002 8003 8005
 
-CMD ["python", "-m", "backend.cli.dev", "--no-mock", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["langgraph", "dev", "--host", "0.0.0.0", "--port", "8005", "--no-browser", "--no-reload", "--allow-blocking"]

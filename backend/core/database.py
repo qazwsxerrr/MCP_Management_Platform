@@ -189,6 +189,15 @@ if (not all_present) and (not allow_rebuild) then
 end
 
 if all_present and new_reg == cur_reg and new_perm == cur_perm and (not allow_equal) then
+    if cur_active == ARGV[1] and (ARGV[7] == '1' or ARGV[9] == '1') then
+        if ARGV[7] == '1' then
+            redis.call('PUBLISH', ARGV[8], ARGV[4])
+        end
+        if ARGV[9] == '1' then
+            redis.call('PUBLISH', ARGV[10], ARGV[11])
+        end
+        return {1, cur_active, cur_prev, cur_reg_s, cur_perm_s}
+    end
     return {0, cur_active, cur_prev, cur_reg_s, cur_perm_s}
 end
 

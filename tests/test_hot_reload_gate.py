@@ -750,16 +750,18 @@ async def test_watch_mcp_server_detects_dynamic_tool_addition_and_skips_unchange
             ver = summary.get("candidate_version")
             if ver:
                 staged_versions.append(ver)
-            # 第 1 轮后向运行中的下游动态新增第 2 个工具，验证第 2 轮轮询增量发现且跳过未变的 tool_1
+            # 第 1 轮后向运行中的下游动态新增第 2 个工具并发送官方通知，验证第 2 轮增量发现且复用未变的 tool_1
             if summary.get("watch_cycle") == 1:
                 @wmcp.tool(name=tool_2)
                 def beta(keyword: str) -> dict[str, Any]:
                     """按关键词检索动态新增的监控记录列表。"""
                     return {"keyword": keyword}
 
+                await wmcp.notify_tools_changed()
+
         history = await watch_mcp_server(
             server_name,
-            poll_interval_sec=0.25,
+            poll_interval_sec=0.5,
             max_cycles=3,
             on_staged=_on_staged,
             pool=pool,
@@ -770,10 +772,14 @@ async def test_watch_mcp_server_detects_dynamic_tool_addition_and_skips_unchange
         assert history[0]["added_tools"] == [tool_1]
         assert history[0]["synced_embedded"] == 1
         assert history[0]["rewritten_offline"] + history[0]["classified_offline"] == 1
-        assert history[1]["added_tools"] == [tool_2]
+        assert history[1]["subscription_mode"] == "listen"
+        assert history[1]["list_changed_notifications"] >= 1
+        # tool_1 尚未正式发布，第 2 轮新候选必须同时保留 tool_1 与 tool_2，且 tool_1 复用重写结果与向量（0 额外 LLM/Embedding）
+        assert set(history[1]["added_tools"]) == {tool_1, tool_2}
         assert history[1]["synced_embedded"] == 1
-        assert history[1]["unchanged_skipped"] == 1
-        # 第 3 轮无变化：0 Embedding、不建新影子快照
+        assert history[1]["reused_embeddings"] == 1
+        # 第 3 轮同基线指纹已待发：直接跳过、0 Embedding、不建重复批次
+        assert history[2].get("skipped") is True
         assert history[2]["candidate_version"] is None
         assert history[2]["synced_embedded"] == 0
         # 统一接入治理：category 由离线 LLM 语义归类（非回退 server_name）、默认 require_approval=False

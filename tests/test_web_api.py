@@ -4,10 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import shutil
-import socket
-import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -15,7 +12,6 @@ from typing import Any
 
 import httpx
 import pytest
-import uvicorn
 from fastmcp import FastMCP
 from langgraph_sdk import get_client as get_langgraph_client
 from langgraph_sdk.schema import Command
@@ -34,30 +30,13 @@ from backend.core.database import (
 )
 from backend.core.server_registry import MCPServerConfig
 from backend.core.settings import PROJECT_ROOT, get_settings
-from conftest import cleanup_test_release_records, grant_test_release_pass
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
-async def _start_temp_mcp(mcp: FastMCP, *, timeout_sec: float = 15.0) -> tuple[uvicorn.Server, asyncio.Task[None], int]:
-    port = _free_port()
-    app = mcp.http_app(path="/mcp", stateless_http=True)
-    uv_server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
-    task = asyncio.create_task(uv_server.serve())
-    deadline = asyncio.get_running_loop().time() + timeout_sec
-    while not uv_server.started:
-        if task.done():
-            exc = task.exception() if not task.cancelled() else RuntimeError("serve task cancelled")
-            raise RuntimeError(f"临时 MCP 服务启动失败 (port={port}): {exc!r}") from exc
-        if asyncio.get_running_loop().time() >= deadline:
-            uv_server.should_exit = True
-            raise TimeoutError(f"等待临时 MCP 服务就绪超时 (port={port})")
-        await asyncio.sleep(0.05)
-    return uv_server, task, port
+from conftest import (
+    cleanup_test_release_records,
+    free_port as _free_port,
+    grant_test_release_pass,
+    start_temp_mcp as _start_temp_mcp,
+    wait_http_ok,
+)
 
 
 def _parse_sse_text(raw: str) -> list[dict[str, Any]]:
@@ -637,27 +616,18 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_unified_app_mounts_gateway_api_and_frontend_without_route_conflicts(tmp_path: Path) -> None:
-    """验证 4 合 1 统一应用在单实例内无冲突挂载 /api/*、/mcp(/health,/v1/servers) 与前端显式 SPA 路由。"""
+async def test_control_app_mounts_api_and_frontend_without_gateway_coupling(tmp_path: Path) -> None:
+    """验证独立控制面无冲突挂载 /api/* 与前端显式 SPA 路由，且不再同进程挂载 /mcp、/health、/v1/servers。"""
     dist_dir = tmp_path / "dist"
     (dist_dir / "assets").mkdir(parents=True)
-    (dist_dir / "index.html").write_text("<!doctype html><div id='root'>unified-ui</div>", encoding="utf-8")
+    (dist_dir / "index.html").write_text("<!doctype html><div id='root'>control-ui</div>", encoding="utf-8")
     (dist_dir / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
 
-    cfg = get_settings()
-    if cfg.jwt_private_key_path.strip() and cfg.jwt_public_key_path.strip():
-        from backend.gateway.auth import ensure_dev_keypair
-
-        ensure_dev_keypair(
-            cfg.resolve_project_path(cfg.jwt_private_key_path.strip()),
-            cfg.resolve_project_path(cfg.jwt_public_key_path.strip()),
-        )
-
     app = create_web_api_app(
-        mount_gateway=True,
         mount_frontend=True,
         embedded_in_langgraph=True,
         frontend_dist_dir=dist_dir,
+        enable_downstream_watcher=False,
     )
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
@@ -665,7 +635,7 @@ async def test_unified_app_mounts_gateway_api_and_frontend_without_route_conflic
             for spa_path in ("/", "/governance", "/chat", "/tools", "/snapshots", "/logs"):
                 resp = await client.get(spa_path)
                 assert resp.status_code == 200, spa_path
-                assert "unified-ui" in resp.text
+                assert "control-ui" in resp.text
             asset = await client.get("/assets/app.js")
             assert asset.status_code == 200
             assert "console.log" in asset.text
@@ -674,23 +644,17 @@ async def test_unified_app_mounts_gateway_api_and_frontend_without_route_conflic
             assert (await client.get("/threads")).status_code == 404
             assert (await client.get("/ok")).status_code == 404
 
-            # 3. FastMCP 网关精确挂载：/health 与 /v1/servers 直通，/mcp 零 307 重定向且保留 JWT 鉴权
-            health = await client.get("/health")
-            assert health.status_code == 200
-            assert health.json()["status"] == "ok"
+            # 3. 数据面网关路径不再耦合在控制面进程内（由独立网关进程与入口路由承载）
+            assert (await client.get("/health")).status_code == 404
+            assert (await client.get("/v1/servers")).status_code == 404
+            assert (await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})).status_code == 404
 
-            servers = await client.get("/v1/servers")
-            assert servers.status_code == 200
-            assert servers.json()["count"] >= 1
+            # 4. 控制面独立健康检查与管理 API 正常响应
+            ctrl_health = await client.get("/api/health")
+            assert ctrl_health.status_code == 200
+            assert ctrl_health.json()["plane"] == "control"
+            assert ctrl_health.json()["dependencies"] == {"postgres": True, "redis": True}
 
-            mcp_no_auth = await client.post(
-                "/mcp",
-                json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-                headers={"Accept": "application/json, text/event-stream"},
-            )
-            assert mcp_no_auth.status_code == 401
-
-            # 4. 控制面 API 正常响应
             preview = await client.post("/api/chat/identity/preview", json={"user_id": "u_common", "roles": ["common"]})
             assert preview.status_code == 200
             assert preview.json()["visible_tools_count"] > 0
@@ -699,157 +663,130 @@ async def test_unified_app_mounts_gateway_api_and_frontend_without_route_conflic
 @pytest.mark.integration
 @pytest.mark.llm
 @pytest.mark.asyncio
-async def test_unified_single_port_platform_end_to_end(mock_fleet_server: str, tmp_path: Path) -> None:
-    """真实单端口 4 合 1 端到端验证：同一端口同时提供前端页 + /api/* + FastMCP /mcp + LangGraph Agent Server。"""
+async def test_isolated_control_and_gateway_end_to_end(mock_fleet_server: str, process_spawner) -> None:
+    """真实双进程隔离端到端验证：独立控制面（前端页 + /api/* + LangGraph）经独立 FastMCP 网关调用独立 :8002 Mock。"""
     _ = mock_fleet_server
-    port = _free_port()
-    base_url = f"http://127.0.0.1:{port}"
-    clean_env = {k: v for k, v in os.environ.items() if k.upper() not in {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}}
-    log_path = tmp_path / "unified_dev.log"
-    log_file = log_path.open("wb")
-    proc = subprocess.Popen(
+    gw_port = _free_port()
+    ctrl_port = _free_port()
+    while ctrl_port == gw_port:
+        ctrl_port = _free_port()
+    gw_base = f"http://127.0.0.1:{gw_port}"
+    gw_mcp_url = f"{gw_base}/mcp"
+    ctrl_base = f"http://127.0.0.1:{ctrl_port}"
+
+    gw_proc, gw_log_path = process_spawner(
+        "isolated_gateway",
+        [sys.executable, "-m", "backend.gateway.app", "--host", "127.0.0.1", "--port", str(gw_port)],
+    )
+    ctrl_proc, ctrl_log_path = process_spawner(
+        "isolated_control",
         [
             sys.executable,
             "-m",
             "backend.cli.dev",
-            "--no-mock",
+            "--no-watch",
             "--host",
             "127.0.0.1",
             "--port",
-            str(port),
+            str(ctrl_port),
+            "--gateway-mcp-url",
+            gw_mcp_url,
         ],
-        cwd=str(PROJECT_ROOT),
-        env=clean_env,
-        stdout=log_file,
-        stderr=subprocess.STDOUT,
     )
 
-    try:
-        # 等待单端口统一平台就绪（LangGraph /ok + FastMCP /health 同时可用）
-        async with httpx.AsyncClient(timeout=5.0) as probe:
-            ready = False
-            for _ in range(80):
-                if proc.poll() is not None:
-                    log_file.flush()
-                    raise RuntimeError(f"统一平台启动提前退出({proc.returncode}): {log_path.read_text('utf-8', 'ignore')}")
-                try:
-                    ok_resp = await probe.get(f"{base_url}/ok")
-                    health_resp = await probe.get(f"{base_url}/health")
-                    if ok_resp.status_code == 200 and health_resp.status_code == 200:
-                        ready = True
-                        break
-                except httpx.HTTPError:
-                    pass
-                await asyncio.sleep(0.5)
-            assert ready, f"统一平台未在 40s 内就绪:\n{log_path.read_text('utf-8', 'ignore')}"
+    await wait_http_ok([f"{gw_base}/health"], gw_proc, gw_log_path, timeout_sec=30.0)
+    await wait_http_ok([f"{ctrl_base}/ok", f"{ctrl_base}/api/health"], ctrl_proc, ctrl_log_path, timeout_sec=45.0)
 
-        async with httpx.AsyncClient(base_url=base_url, timeout=120.0) as client:
-            # 1. 同端口前端静态页与系统状态（gateway 健康检查指向同端口 /health）
-            index_resp = await client.get("/")
-            assert index_resp.status_code == 200
-            assert "text/html" in index_resp.headers.get("content-type", "")
+    async with httpx.AsyncClient(base_url=ctrl_base, timeout=120.0) as client:
+        # 1. 前端静态页与系统状态（指向独立网关进程地址）
+        index_resp = await client.get("/")
+        assert index_resp.status_code == 200
+        assert "text/html" in index_resp.headers.get("content-type", "")
 
-            sys_status = (await client.get("/api/system/status")).json()
-            assert sys_status["dependencies"]["postgres"] is True
-            assert sys_status["dependencies"]["redis"] is True
-            assert sys_status["dependencies"]["gateway"] is True
-            assert sys_status["gateway_mcp_url"] == f"{base_url}/mcp"
+        sys_status = (await client.get("/api/system/status")).json()
+        assert sys_status["dependencies"]["postgres"] is True
+        assert sys_status["dependencies"]["redis"] is True
+        assert sys_status["dependencies"]["gateway"] is True
+        assert sys_status["gateway_mcp_url"] == gw_mcp_url
 
-            # 2. 同端口控制面：身份可见性预览（common vs admin）
-            p_common = (await client.post("/api/chat/identity/preview", json={"user_id": "u_common", "roles": ["common"]})).json()
-            p_admin = (await client.post("/api/chat/identity/preview", json={"user_id": "u_admin", "roles": ["admin"]})).json()
-            assert p_common["visible_tools_count"] > 0
-            assert p_admin["visible_tools_count"] >= p_common["visible_tools_count"]
-            assert "common" in p_common["role_presets"]
+        # 2. 控制面：身份可见性预览（common vs admin）
+        p_common = (await client.post("/api/chat/identity/preview", json={"user_id": "u_common", "roles": ["common"]})).json()
+        p_admin = (await client.post("/api/chat/identity/preview", json={"user_id": "u_admin", "roles": ["admin"]})).json()
+        assert p_common["visible_tools_count"] > 0
+        assert p_admin["visible_tools_count"] >= p_common["visible_tools_count"]
+        assert "common" in p_common["role_presets"]
 
-            # 3. 同端口 LangGraph Agent Server：建线程 + 第 1 轮只读工具（经同端口 /mcp 调独立 :8002 Mock）
-            lg_client = get_langgraph_client(url=base_url)
-            thread = await lg_client.threads.create()
-            thread_id = thread["thread_id"]
+        # 3. LangGraph Agent Server：建线程 + 第 1 轮只读工具（跨进程经独立网关调独立 :8002 Mock）
+        lg_client = get_langgraph_client(url=ctrl_base)
+        thread = await lg_client.threads.create()
+        thread_id = thread["thread_id"]
 
-            trace1 = f"tr_unified_{uuid.uuid4().hex[:10]}"
-            cfg1 = {
-                "configurable": {
-                    "user_id": "u_common",
-                    "roles": ["common"],
-                    "trace_id": trace1,
-                    "require_approval": True,
-                }
+        trace1 = f"tr_isolated_{uuid.uuid4().hex[:10]}"
+        cfg1 = {
+            "configurable": {
+                "user_id": "u_common",
+                "roles": ["common"],
+                "trace_id": trace1,
+                "require_approval": True,
             }
-            events1 = [
-                chunk
-                async for chunk in lg_client.runs.stream(
-                    thread_id,
-                    "mcp_agent",
-                    input={"messages": [{"role": "user", "content": "读取 https://example.org/mcp 的网页正文，返回 markdown 格式"}]},
-                    config=cfg1,
-                    stream_mode=["messages", "updates"],
-                )
-            ]
-            assert any(ev.event.startswith("messages") for ev in events1)
-
-            tr1 = (await client.get(f"/api/chat/traces/{trace1}")).json()
-            assert tr1["count"] >= 2
-            search_steps = [s for s in tr1["steps"] if s["stage"] == "search"]
-            assert search_steps and search_steps[0]["timings_ms"] is not None
-            logs1 = (await client.get("/api/logs/calls", params={"trace_id": trace1})).json()
-            assert logs1["count"] == tr1["count"]
-
-            # 4. 第 2 轮写工具（require_approval=True）原生挂起中断 → Command(resume) 批准续跑同 trace_id
-            trace2 = f"tr_unified_{uuid.uuid4().hex[:10]}"
-            cfg2 = {
-                "configurable": {
-                    "user_id": "u_common",
-                    "roles": ["common"],
-                    "trace_id": trace2,
-                    "require_approval": True,
-                }
-            }
-            async for _ in lg_client.runs.stream(
+        }
+        events1 = [
+            chunk
+            async for chunk in lg_client.runs.stream(
                 thread_id,
                 "mcp_agent",
-                input={"messages": [{"role": "user", "content": "请把文本 'UnifiedSinglePort-HITL通过' 写入本地文件 /workspace/unified_hitl.md"}]},
-                config=cfg2,
-                stream_mode=["updates"],
-            ):
-                pass
-
-            state = await lg_client.threads.get_state(thread_id)
-            interrupts = [intr for task in state.get("tasks", []) for intr in task.get("interrupts", [])]
-            assert len(interrupts) == 1
-            intr = interrupts[0]
-            intr_val = intr.get("value") or {}
-            assert (intr_val.get("args") or {}).get("tool_name") == "files_write_text"
-            assert "mock_fleet" in str(intr_val.get("description") or "")
-
-            async for _ in lg_client.runs.stream(
-                thread_id,
-                "mcp_agent",
-                command=Command(resume={intr["id"]: {"type": "approve"}}),
-                config=cfg2,
-                stream_mode=["updates"],
-            ):
-                pass
-
-            tr2 = (await client.get(f"/api/chat/traces/{trace2}")).json()
-            assert any(
-                s["stage"] == "call" and s["tool_name"] == "files_write_text" and s["status"] == "ok"
-                for s in tr2["steps"]
+                input={"messages": [{"role": "user", "content": "读取 https://example.org/mcp 的网页正文，返回 markdown 格式"}]},
+                config=cfg1,
+                stream_mode=["messages", "updates"],
             )
-    finally:
-        if proc.poll() is None:
-            if sys.platform == "win32":
-                subprocess.run(
-                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
-            else:
-                proc.terminate()
-            try:
-                proc.wait(timeout=10.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-        log_file.close()
+        ]
+        assert any(ev.event.startswith("messages") for ev in events1)
+
+        tr1 = (await client.get(f"/api/chat/traces/{trace1}")).json()
+        assert tr1["count"] >= 2
+        search_steps = [s for s in tr1["steps"] if s["stage"] == "search"]
+        assert search_steps and search_steps[0]["timings_ms"] is not None
+        logs1 = (await client.get("/api/logs/calls", params={"trace_id": trace1})).json()
+        assert logs1["count"] == tr1["count"]
+
+        # 4. 第 2 轮写工具（require_approval=True）原生挂起中断 → Command(resume) 批准续跑同 trace_id
+        trace2 = f"tr_isolated_{uuid.uuid4().hex[:10]}"
+        cfg2 = {
+            "configurable": {
+                "user_id": "u_common",
+                "roles": ["common"],
+                "trace_id": trace2,
+                "require_approval": True,
+            }
+        }
+        async for _ in lg_client.runs.stream(
+            thread_id,
+            "mcp_agent",
+            input={"messages": [{"role": "user", "content": "请把文本 'IsolatedPlane-HITL通过' 写入本地文件 /workspace/isolated_hitl.md"}]},
+            config=cfg2,
+            stream_mode=["updates"],
+        ):
+            pass
+
+        state = await lg_client.threads.get_state(thread_id)
+        interrupts = [intr for task in state.get("tasks", []) for intr in task.get("interrupts", [])]
+        assert len(interrupts) == 1
+        intr = interrupts[0]
+        intr_val = intr.get("value") or {}
+        assert (intr_val.get("args") or {}).get("tool_name") == "files_write_text"
+        assert "mock_fleet" in str(intr_val.get("description") or "")
+
+        async for _ in lg_client.runs.stream(
+            thread_id,
+            "mcp_agent",
+            command=Command(resume={intr["id"]: {"type": "approve"}}),
+            config=cfg2,
+            stream_mode=["updates"],
+        ):
+            pass
+
+        tr2 = (await client.get(f"/api/chat/traces/{trace2}")).json()
+        assert any(
+            s["stage"] == "call" and s["tool_name"] == "files_write_text" and s["status"] == "ok"
+            for s in tr2["steps"]
+        )

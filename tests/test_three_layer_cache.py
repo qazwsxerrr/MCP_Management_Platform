@@ -19,7 +19,7 @@ from backend.core.database import (
 )
 from backend.core.settings import get_settings
 from backend.gateway.auth import issue_access_token
-from backend.gateway.cache import MetadataLocalCache, ResultCacheManager, build_downstream_cache_config
+from backend.gateway.cache import ResultCacheManager, build_downstream_cache_config
 from backend.gateway.retriever import ToolRetriever
 
 
@@ -45,29 +45,6 @@ async def _fetch_call_log_summary(trace_id: str, stage: str) -> dict:
 
 
 # -------------------- 单元测试 --------------------
-
-
-def test_metadata_local_cache_hit_and_version_invalidation() -> None:
-    cache = MetadataLocalCache(ttl_sec=60, maxsize=64)
-    assert cache.get("1", "files_read_text") is None
-    assert cache.misses == 1
-
-    cache.set("1", "files_read_text", {"tool_name": "files_read_text", "cacheable": True})
-    hit = cache.get("1", "files_read_text")
-    assert hit is not None and hit["cacheable"] is True
-    assert cache.hits == 1
-
-    # 修改返回副本不影响缓存原值
-    hit["cacheable"] = False
-    assert cache.get("1", "files_read_text")["cacheable"] is True
-
-    # 版本号递增自动失效
-    assert cache.get("2", "files_read_text") is None
-
-    # ttl_sec=0 视为关闭
-    disabled = MetadataLocalCache(ttl_sec=0)
-    disabled.set("1", "files_read_text", {"tool_name": "files_read_text"})
-    assert disabled.get("1", "files_read_text") is None
 
 
 def test_downstream_cache_config_disables_public_sharing() -> None:
@@ -168,41 +145,43 @@ def test_result_cache_five_dim_key_and_whitelist_gate() -> None:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_metadata_cache_hit_and_registry_version_refresh(gateway_server: str) -> None:
+async def test_published_view_metadata_hit_and_registry_version_refresh(gateway_server: str) -> None:
+    """网关直接从本地 PublishedConfigView 提供元数据（零二次缓存），且版本递增推送后及时刷新。"""
+    import asyncio
+    import httpx
+
     pool = await create_pg_pool()
     redis_client = await create_redis_client()
+    health_url = gateway_server.removesuffix("/mcp") + "/health"
     try:
-        # 先递增版本号确保冷缓存
-        await bump_registry_version(pool, redis_client)
-
         t1 = f"tr_meta1_{uuid.uuid4().hex[:8]}"
         t2 = f"tr_meta2_{uuid.uuid4().hex[:8]}"
-        t3 = f"tr_meta3_{uuid.uuid4().hex[:8]}"
 
         async with _make_client(gateway_server, user_id="u_common", roles=["common"], trace_id=t1) as client:
             r1 = (await client.call_tool("describe_tool", {"tool_name": "files_read_text"}, raise_on_error=True)).data
             assert r1["ok"] is True
 
+        # 递增版本号 -> 网关通过推送刷新本地 PublishedConfigView
+        next_reg = await bump_registry_version(pool, redis_client)
+        async with httpx.AsyncClient(timeout=5.0) as http:
+            for _ in range(50):
+                cur_reg = ((await http.get(health_url)).json().get("runtime_state") or {}).get("registry_version", 0)
+                if cur_reg >= next_reg:
+                    break
+                await asyncio.sleep(0.05)
+            assert cur_reg >= next_reg
+
         async with _make_client(gateway_server, user_id="u_common", roles=["common"], trace_id=t2) as client:
             r2 = (await client.call_tool("describe_tool", {"tool_name": "files_read_text"}, raise_on_error=True)).data
             assert r2["ok"] is True
-
-        # 递增版本号，本地元数据缓存自动失效并穿透重查 PG
-        await bump_registry_version(pool, redis_client)
-
-        async with _make_client(gateway_server, user_id="u_common", roles=["common"], trace_id=t3) as client:
-            r3 = (await client.call_tool("describe_tool", {"tool_name": "files_read_text"}, raise_on_error=True)).data
-            assert r3["ok"] is True
     finally:
         await redis_client.aclose()
         await pool.close()
 
     s1 = await _fetch_call_log_summary(t1, "describe")
     s2 = await _fetch_call_log_summary(t2, "describe")
-    s3 = await _fetch_call_log_summary(t3, "describe")
-    assert s1["meta_cache_hit"] is False
+    assert s1["meta_cache_hit"] is True
     assert s2["meta_cache_hit"] is True
-    assert s3["meta_cache_hit"] is False
 
 
 @pytest.mark.integration

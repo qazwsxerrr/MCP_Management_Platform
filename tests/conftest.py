@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
+import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Iterator
+from typing import Any
 
 import httpx
 import pytest
+import uvicorn
+from fastmcp import FastMCP
 
 from backend.control.release_store import (
     build_retrieval_config_snapshot,
@@ -29,6 +35,10 @@ from backend.gateway.auth import ensure_dev_keypair
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 ensure_selector_event_loop_on_windows()
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption("--run-compose-faults", action="store_true", help="允许停启实际 Compose 服务、评测和发布测试版本")
 
 
 async def grant_test_release_pass(
@@ -187,6 +197,81 @@ def _stop_service(proc: subprocess.Popen | None) -> None:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def clean_subprocess_env(**extra: str) -> dict[str, str]:
+    return {**{k: v for k, v in os.environ.items() if k.upper() not in {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}}, **extra}
+
+
+def stop_subprocess(proc: subprocess.Popen[bytes] | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    else:
+        proc.terminate()
+    try:
+        proc.wait(timeout=10.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+async def wait_http_ok(urls: list[str], proc: subprocess.Popen[bytes], log_path: Path, timeout_sec: float = 45.0) -> None:
+    deadline = time.monotonic() + timeout_sec
+    async with httpx.AsyncClient(timeout=3.0) as probe:
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"进程提前退出 (code={proc.returncode}):\n{log_path.read_text('utf-8', 'ignore')}")
+            try:
+                if all([(await probe.get(u)).status_code == 200 for u in urls]):
+                    return
+            except httpx.HTTPError:
+                pass
+            await asyncio.sleep(0.3)
+    raise TimeoutError(f"等待 {urls} 就绪超时 ({timeout_sec}s):\n{log_path.read_text('utf-8', 'ignore')}")
+
+
+async def start_temp_mcp(mcp: FastMCP) -> tuple[uvicorn.Server, asyncio.Task[None], int]:
+    port = free_port()
+    srv = uvicorn.Server(uvicorn.Config(mcp.http_app(path="/mcp", stateless_http=True), host="127.0.0.1", port=port, log_level="error"))
+    task = asyncio.create_task(srv.serve())
+    deadline = asyncio.get_running_loop().time() + 15.0
+    while not srv.started:
+        if task.done():
+            raise RuntimeError(f"temp_mcp 启动失败: {task.exception()!r}")
+        if asyncio.get_running_loop().time() >= deadline:
+            srv.should_exit = True
+            raise TimeoutError("temp_mcp 启动超时")
+        await asyncio.sleep(0.05)
+    return srv, task, port
+
+
+@pytest.fixture
+def process_spawner(tmp_path: Path) -> Iterator[Callable[[str, list[str], dict[str, str] | None], tuple[subprocess.Popen[bytes], Path]]]:
+    procs, logs = [], []
+
+    def _spawn(name: str, cmd: list[str], env: dict[str, str] | None = None) -> tuple[subprocess.Popen[bytes], Path]:
+        path = tmp_path / f"{name}.log"
+        f = path.open("wb")
+        logs.append(f)
+        p = subprocess.Popen(cmd, cwd=str(PROJECT_ROOT), env=env or clean_subprocess_env(), stdout=f, stderr=subprocess.STDOUT)
+        procs.append(p)
+        return p, path
+
+    try:
+        yield _spawn
+    finally:
+        for p in reversed(procs):
+            stop_subprocess(p)
+        for f in logs:
+            f.close()
 
 
 @pytest.fixture(scope="session")

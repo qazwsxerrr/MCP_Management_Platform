@@ -31,9 +31,15 @@ class Settings(BaseSettings):
     gateway_port: int = Field(8000, alias="GATEWAY_PORT")
     gateway_mcp_url: str = Field("http://127.0.0.1:8000/mcp", alias="GATEWAY_MCP_URL")
     mock_mcp_url: str = Field("http://127.0.0.1:8002/mcp", alias="MOCK_MCP_URL")
+    downstream_endpoint_overrides: str = Field("", alias="DOWNSTREAM_ENDPOINT_OVERRIDES")
     web_api_host: str = Field("127.0.0.1", alias="WEB_API_HOST")
     web_api_port: int = Field(8005, alias="WEB_API_PORT")
     mcp_servers_config: str = Field("config/mcp_servers.yaml", alias="MCP_SERVERS_CONFIG")
+
+    # 数据面全量核对与控制面下游变更发现周期
+    gateway_reconcile_interval_sec: float = Field(15.0, alias="GATEWAY_RECONCILE_INTERVAL_SEC")
+    downstream_watch_enabled: bool = Field(True, alias="DOWNSTREAM_WATCH_ENABLED")
+    downstream_watch_poll_interval_sec: float = Field(60.0, alias="DOWNSTREAM_WATCH_POLL_INTERVAL_SEC")
 
     # 主 LLM 配置
     openai_api_key: str = Field(..., alias="OPENAI_API_KEY")

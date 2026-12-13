@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from backend.control.api.jobs import EventEmitFn, GovernanceJob, JobConflictError
@@ -129,6 +129,25 @@ def _require_job(job_id: str, request: Request) -> GovernanceJob:
 # -------------------- 系统状态、服务、工具、快照 --------------------
 
 
+@router.get("/health")
+async def control_health(request: Request) -> JSONResponse:
+    """控制面自身健康检查（不依赖数据面网关存活）。"""
+    ctx, errors = _get_state(request), {}
+    pg_ok = redis_ok = False
+    try:
+        async with ctx.pool.connection() as conn:
+            await conn.execute("SELECT 1;")
+        pg_ok = True
+    except Exception as exc:
+        errors["postgres"] = f"{type(exc).__name__}: {exc}"
+    try:
+        redis_ok = bool(await ctx.redis.ping())
+    except Exception as exc:
+        errors["redis"] = f"{type(exc).__name__}: {exc}"
+    ok = pg_ok and redis_ok
+    return JSONResponse({"status": "ok" if ok else "degraded", "plane": "control", "dependencies": {"postgres": pg_ok, "redis": redis_ok}, "downstream_watcher_running": bool(ctx.downstream_watcher and ctx.downstream_watcher.running), "errors": errors}, status_code=200 if ok else 503)
+
+
 @router.get("/system/status")
 async def system_status(request: Request) -> dict[str, Any]:
     ctx = _get_state(request)
@@ -205,6 +224,7 @@ async def system_status(request: Request) -> dict[str, Any]:
         "snapshot_ready": ctx.snapshot_path.exists(),
         "snapshot_path": _to_rel_display(ctx.snapshot_path),
         "gateway_mcp_url": ctx.settings.gateway_mcp_url,
+        "downstream_watcher_running": bool(ctx.downstream_watcher and ctx.downstream_watcher.running),
     }
 
 

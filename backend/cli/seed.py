@@ -38,6 +38,7 @@ from backend.core.logging import setup_logging
 from backend.core.schema import DEFAULT_SEED_INDEX_VERSION, ensure_tables, sync_active_snapshot_from_registry
 from backend.core.server_registry import get_gateway_policy_config
 from backend.core.settings import MOCK_FIXTURES_DIR, get_settings
+from backend.gateway.auth import ensure_dev_keypair
 from mock_fleet.generator import validate_tools
 
 DATA_PATH = MOCK_FIXTURES_DIR / "mock_tools_data.json"
@@ -96,11 +97,26 @@ def _meta_params(tool: dict[str, Any], stripped_fields: Collection[str]) -> tupl
     )
 
 
+def ensure_configured_dev_jwt_keypair() -> bool:
+    """显式初始化本地开发 JWT RSA 密钥对（不依赖控制面先启动，网关仅负责验签）。"""
+    settings = get_settings()
+    if settings.jwt_jwks_uri.strip() or settings.jwt_public_key.strip():
+        return False
+    if settings.jwt_private_key_path.strip() and settings.jwt_public_key_path.strip():
+        ensure_dev_keypair(
+            settings.resolve_project_path(settings.jwt_private_key_path.strip()),
+            settings.resolve_project_path(settings.jwt_public_key_path.strip()),
+        )
+        return True
+    return False
+
+
 async def seed_database(*, force: bool = False, allow_reset: bool = False) -> dict[str, Any]:
-    """显式初始化空库：建表、导入静态种子服务、100 工具批量向量化入库、生成初始快照并写入 PG 权威版本状态。"""
+    """显式初始化空库：建表、准备本地开发 JWT 密钥、导入静态种子服务、100 工具批量向量化入库并写入 PG 权威版本状态。"""
     settings = get_settings()
     policy = get_gateway_policy_config()
     setup_logging(settings.log_level)
+    ensure_configured_dev_jwt_keypair()
     if not DATA_PATH.exists():
         raise FileNotFoundError(f"未找到 Mock 工具数据文件 {DATA_PATH}，请先运行 python -m mock_fleet.generator")
 
@@ -313,10 +329,15 @@ async def seed_database(*, force: bool = False, allow_reset: bool = False) -> di
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="显式初始化 MCP 管理平台数据库并批量向量化入库")
+    parser = argparse.ArgumentParser(description="显式初始化 MCP 管理平台数据库、本地开发 JWT 密钥并批量向量化入库")
     parser.add_argument("--force", action="store_true", help="强制重新计算全部工具的 Embedding")
     parser.add_argument("--allow-reset", action="store_true", help="显式允许覆盖已初始化的数据库状态")
+    parser.add_argument("--keys-only", action="store_true", help="仅显式准备本地开发 JWT RSA 密钥对（不改数据库）")
     args = parser.parse_args()
+    if args.keys_only:
+        created = ensure_configured_dev_jwt_keypair()
+        print(f"[OK] ensure_configured_dev_jwt_keypair 完成: prepared={created}")
+        return
     ensure_selector_event_loop_on_windows()
     print(f"[OK] seed_database 完成: {asyncio.run(seed_database(force=args.force, allow_reset=args.allow_reset))}")
 

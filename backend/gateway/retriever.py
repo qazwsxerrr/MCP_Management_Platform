@@ -10,11 +10,11 @@ import math
 import re
 import time
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import jieba
 import numpy as np
@@ -30,9 +30,11 @@ from backend.core.database import get_runtime_state
 from backend.core.server_registry import GatewayPolicyConfig
 from backend.core.settings import get_settings
 from backend.gateway.auth import DEFAULT_TENANT_ID
-from backend.gateway.cache import MetadataLocalCache
 from backend.gateway.policy import PolicyEngine
 from backend.gateway.reranker import RerankerClient
+
+if TYPE_CHECKING:
+    from backend.gateway.hot_reload import PublishedConfigView
 
 ActionFilter = Literal["read", "write", "delete", "any"]
 DescribeSection = Literal["schema", "enums", "examples", "constraints"]
@@ -496,6 +498,34 @@ def filter_and_rank_reranked_candidates(
     return selected, candidates
 
 
+def build_corpus_entry(
+    row: dict[str, Any],
+    synonyms: SynonymsConfig,
+    stripped_fields: Collection[str],
+) -> _ToolCorpusEntry:
+    """将单行快照记录构造为 BM25 切词 + 向量语料项（供检索器与本地已发布视图共用）。"""
+    stripped_set = set(stripped_fields)
+    name_tokens = [row["tool_name"].lower(), *split_identifier(row["tool_name"])]
+    desc_tokens = tokenize_text(row["description"], synonyms, expand_synonyms=False)
+    props = row["input_schema"].get("properties", {}) if isinstance(row["input_schema"], dict) else {}
+    param_tokens: list[str] = []
+    for pname in props:
+        if pname not in stripped_set:
+            param_tokens.extend(split_identifier(pname))
+    cat_tok = str(row["category"]).lower()
+    doc_tokens = name_tokens * 3 + [cat_tok, cat_tok] + desc_tokens + param_tokens
+    return _ToolCorpusEntry(
+        tool_name=row["tool_name"],
+        server_name=row["server_name"],
+        category=row["category"],
+        description=row["description"],
+        input_schema=row["input_schema"],
+        schema_version=row["schema_version"],
+        embedding=_to_embedding_array(row["embedding"]),
+        tokens=doc_tokens,
+    )
+
+
 class ToolRetriever:
     """四阶段混合工具检索器（Redis 缓存 + Dense/BM25 + RRF + BGE-Reranker + 温和加权 + MMR + 丢弃诊断）。"""
 
@@ -508,7 +538,8 @@ class ToolRetriever:
         policy: GatewayPolicyConfig,
         policy_engine: PolicyEngine,
         synonyms: SynonymsConfig | None = None,
-        metadata_cache: MetadataLocalCache | None = None,
+        view_provider: Callable[[], PublishedConfigView | None] | None = None,
+        require_published_view: bool = False,
     ) -> None:
         self.pool = pool
         self.redis = redis_client
@@ -517,19 +548,53 @@ class ToolRetriever:
         self.policy = policy
         self.policy_engine = policy_engine
         self.synonyms = synonyms or get_synonyms_config()
-        self.metadata_cache = metadata_cache or MetadataLocalCache(ttl_sec=policy.meta_cache_ttl_sec)
-        self._snapshot_version: tuple[str, str] | None = None
-        self._corpus_snapshot: list[_ToolCorpusEntry] = []
+        self._view_provider = view_provider
+        self._require_published_view = require_published_view
+        self._adhoc_view: PublishedConfigView | None = None
         self._shadow_corpus_cache: dict[tuple[str, str], list[_ToolCorpusEntry]] = {}
         self._snapshot_lock = asyncio.Lock()
 
-    async def _load_corpus_entries(
+    def set_view_provider(self, view_provider: Callable[[], PublishedConfigView | None] | None) -> None:
+        self._view_provider = view_provider
+
+    async def resolve_published_view(self) -> PublishedConfigView:
+        """获取当前请求唯一绑定的正式配置视图（在线网关直接读本地视图；离线调用按需加载同口径视图）。"""
+        if self._view_provider is not None:
+            view = self._view_provider()
+            if view is None:
+                raise RuntimeError("网关尚未装载有效正式配置视图")
+            return view
+        if self._require_published_view:
+            raise RuntimeError("在线网关必须绑定正式配置视图提供方 (PublishedConfigView)")
+
+        from backend.gateway.hot_reload import load_published_config_view
+
+        latest_state = await get_runtime_state(self.pool, self.redis)
+        if self._adhoc_view is not None and self._adhoc_view.state == latest_state:
+            return self._adhoc_view
+        async with self._snapshot_lock:
+            if self._adhoc_view is not None and self._adhoc_view.state == latest_state:
+                return self._adhoc_view
+            self._adhoc_view = await load_published_config_view(
+                self.pool, policy=self.policy, synonyms=self.synonyms, previous_view=self._adhoc_view
+            )
+            return self._adhoc_view
+
+    async def _ensure_shadow_corpus_snapshot(
         self,
+        registry_version: str,
         *,
         index_version: str,
-        shadow_mode: bool,
     ) -> list[_ToolCorpusEntry]:
-        if shadow_mode:
+        """影子评测专用语料快照（与线上 PublishedConfigView 严格隔离）。"""
+        shadow_key = (index_version, registry_version)
+        cached_shadow = self._shadow_corpus_cache.get(shadow_key)
+        if cached_shadow is not None:
+            return cached_shadow
+        async with self._snapshot_lock:
+            cached_shadow = self._shadow_corpus_cache.get(shadow_key)
+            if cached_shadow is not None:
+                return cached_shadow
             sql = """
                 SELECT s_idx.tool_name, s_idx.server_name, s_idx.category,
                        s_idx.effective_description AS description,
@@ -543,97 +608,22 @@ class ToolRetriever:
                   AND (
                       (t.first_published_at IS NOT NULL AND t.is_enabled = TRUE)
                       OR (t.first_published_at IS NULL AND s_idx.is_enabled = TRUE)
-                  );
+                  )
+                ORDER BY s_idx.tool_name;
             """
-        else:
-            sql = """
-                SELECT s_idx.tool_name, s_idx.server_name, s_idx.category,
-                       s_idx.effective_description AS description,
-                       s_idx.input_schema, s_idx.schema_version, s_idx.embedding
-                FROM tool_index_snapshot s_idx
-                JOIN tool_registry t ON t.tool_name = s_idx.tool_name
-                JOIN mcp_server ms ON ms.server_name = t.server_name
-                WHERE s_idx.index_version = %s
-                  AND s_idx.change_type <> 'disabled'
-                  AND t.is_published = TRUE
-                  AND t.is_enabled = TRUE
-                  AND ms.is_enabled = TRUE;
-            """
-        async with self.pool.connection() as conn:
-            rows = await (await conn.execute(sql, (index_version,))).fetchall()
-
-        stripped_set = set(self.policy.stripped_fields)
-        entries: list[_ToolCorpusEntry] = []
-        for row in rows:
-            name_tokens = [row["tool_name"].lower(), *split_identifier(row["tool_name"])]
-            desc_tokens = tokenize_text(row["description"], self.synonyms, expand_synonyms=False)
-            props = row["input_schema"].get("properties", {}) if isinstance(row["input_schema"], dict) else {}
-            param_tokens: list[str] = []
-            for pname in props:
-                if pname not in stripped_set:
-                    param_tokens.extend(split_identifier(pname))
-            cat_tok = str(row["category"]).lower()
-            doc_tokens = name_tokens * 3 + [cat_tok, cat_tok] + desc_tokens + param_tokens
-            entries.append(
-                _ToolCorpusEntry(
-                    tool_name=row["tool_name"],
-                    server_name=row["server_name"],
-                    category=row["category"],
-                    description=row["description"],
-                    input_schema=row["input_schema"],
-                    schema_version=row["schema_version"],
-                    embedding=_to_embedding_array(row["embedding"]),
-                    tokens=doc_tokens,
-                )
-            )
-        return entries
-
-    async def _ensure_corpus_snapshot(
-        self,
-        registry_version: str,
-        *,
-        index_version: str,
-        shadow_mode: bool = False,
-    ) -> list[_ToolCorpusEntry]:
-        """按版本号懒刷新工具语料快照；影子模式与线上内存快照严格隔离。"""
-        if shadow_mode:
-            shadow_key = (index_version, registry_version)
-            cached_shadow = self._shadow_corpus_cache.get(shadow_key)
-            if cached_shadow is not None:
-                return cached_shadow
-            async with self._snapshot_lock:
-                cached_shadow = self._shadow_corpus_cache.get(shadow_key)
-                if cached_shadow is not None:
-                    return cached_shadow
-                entries = await self._load_corpus_entries(index_version=index_version, shadow_mode=True)
-                if len(self._shadow_corpus_cache) >= 4:
-                    self._shadow_corpus_cache.clear()
-                self._shadow_corpus_cache[shadow_key] = entries
-                logger.info(
-                    "BM25 影子语料快照已加载 (index_version={}, registry_version={}, tools={})",
-                    index_version,
-                    registry_version,
-                    len(entries),
-                )
-                return entries
-
-        ver_key = (registry_version, index_version)
-        if self._snapshot_version == ver_key and self._corpus_snapshot:
-            return self._corpus_snapshot
-
-        async with self._snapshot_lock:
-            if self._snapshot_version == ver_key and self._corpus_snapshot:
-                return self._corpus_snapshot
-            entries = await self._load_corpus_entries(index_version=index_version, shadow_mode=False)
-            self._corpus_snapshot = entries
-            self._snapshot_version = ver_key
+            async with self.pool.connection() as conn:
+                rows = await (await conn.execute(sql, (index_version,))).fetchall()
+            entries = [build_corpus_entry(row, self.synonyms, self.policy.stripped_fields) for row in rows]
+            if len(self._shadow_corpus_cache) >= 4:
+                self._shadow_corpus_cache.clear()
+            self._shadow_corpus_cache[shadow_key] = entries
             logger.info(
-                "BM25 内存工具语料快照已刷新 (registry_version={}, index_version={}, tools={})",
-                registry_version,
+                "BM25 影子语料快照已加载 (index_version={}, registry_version={}, tools={})",
                 index_version,
+                registry_version,
                 len(entries),
             )
-            return self._corpus_snapshot
+            return entries
 
     @staticmethod
     def _build_cache_key(
@@ -689,25 +679,21 @@ class ToolRetriever:
                       OR (t.first_published_at IS NULL AND s_idx.is_enabled = TRUE)
                   )
                   AND s_idx.tool_name = ANY(%s::text[])
-                ORDER BY s_idx.embedding <=> %s ASC
+                ORDER BY s_idx.embedding <=> %s ASC, s_idx.tool_name ASC
                 LIMIT %s;
             """
         else:
+            # 正式检索直接使用请求绑定的 index_version 与已过滤的 visible_tools，绝不混查 PG 动态启停状态
             sql = """
                 SELECT s_idx.tool_name, s_idx.server_name, s_idx.category,
                        s_idx.effective_description AS description,
                        s_idx.input_schema, s_idx.schema_version, s_idx.embedding,
                        1 - (s_idx.embedding <=> %s) AS dense_score
                 FROM tool_index_snapshot s_idx
-                JOIN tool_registry t ON t.tool_name = s_idx.tool_name
-                JOIN mcp_server ms ON ms.server_name = t.server_name
                 WHERE s_idx.index_version = %s
                   AND s_idx.change_type <> 'disabled'
-                  AND t.is_published = TRUE
-                  AND t.is_enabled = TRUE
-                  AND ms.is_enabled = TRUE
                   AND s_idx.tool_name = ANY(%s::text[])
-                ORDER BY s_idx.embedding <=> %s ASC
+                ORDER BY s_idx.embedding <=> %s ASC, s_idx.tool_name ASC
                 LIMIT %s;
             """
         async with self.pool.connection() as conn:
@@ -762,7 +748,7 @@ class ToolRetriever:
             if val > 0.0:
                 scored.append((val, entry))
 
-        scored.sort(key=lambda pair: pair[0], reverse=True)
+        scored.sort(key=lambda pair: (-pair[0], pair[1].tool_name))
         results = [
             {
                 "tool_name": entry.tool_name,
@@ -846,14 +832,11 @@ class ToolRetriever:
         canonical_category = normalize_category(raw_cat, self.synonyms)
 
         shadow_mode = bool(index_version and index_version.strip())
-        runtime_state = await get_runtime_state(self.pool, self.redis)
-        effective_index_version = (
-            index_version.strip() if shadow_mode else runtime_state.active_index_version
-        )
-        effective_use_cache = False if shadow_mode else use_cache
-        registry_version = str(runtime_state.registry_version)
-
+        published_view: PublishedConfigView | None = None
         if shadow_mode:
+            runtime_state = await get_runtime_state(self.pool, self.redis)
+            effective_index_version = index_version.strip()  # type: ignore[union-attr]
+            effective_use_cache = False
             effective_perms = await self.policy_engine.resolve_permissions_for_snapshot(
                 index_version=effective_index_version,
                 user_id=identity.user_id,
@@ -861,12 +844,19 @@ class ToolRetriever:
                 tenant_id=identity.tenant_id,
             )
         else:
-            effective_perms = await self.policy_engine.resolve_permissions(
+            published_view = await self.resolve_published_view()
+            runtime_state = published_view.state
+            effective_index_version = runtime_state.active_index_version
+            effective_use_cache = use_cache
+            effective_perms = self.policy_engine.resolve_permissions_from_published(
+                state=published_view.state,
+                enabled_tools=published_view.enabled_tools_for_tenant(identity.tenant_id),
+                policies=published_view.policies,
                 user_id=identity.user_id,
                 roles=identity.user_roles,
                 tenant_id=identity.tenant_id,
-                runtime_state=runtime_state,
             )
+        registry_version = str(runtime_state.registry_version)
         visible_tools = effective_perms.visible_tools
         cache_key: str | None = None
         if (
@@ -948,14 +938,17 @@ class ToolRetriever:
                 norm_action=norm_action,
                 index_version=effective_index_version,
                 shadow_mode=shadow_mode,
+                published_view=published_view,
             )
 
-        # Hybrid: 并行执行 Dense Top 20 + BM25 Top 20（先确保内存语料快照就绪）
-        snapshot = await self._ensure_corpus_snapshot(
-            registry_version,
-            index_version=effective_index_version,
-            shadow_mode=shadow_mode,
-        )
+        # Hybrid: Dense Top 20 + BM25 Top 20（正式路径绑定本地正式语料视图，影子路径走独立影子语料）
+        if published_view is not None:
+            snapshot = list(published_view.corpus)
+        else:
+            snapshot = await self._ensure_shadow_corpus_snapshot(
+                registry_version,
+                index_version=effective_index_version,
+            )
         lexical_source = f"{norm_task} {norm_entity}"
         lexical_tokens = tokenize_text(lexical_source, self.synonyms, expand_synonyms=True)
         if canonical_category:
@@ -1005,11 +998,11 @@ class ToolRetriever:
             cand["rrf_score"] = rrf_map[cand["tool_name"]]
         all_candidates.sort(
             key=lambda c: (
-                float(c["rrf_score"]),
-                float(c.get("dense_score") or 0.0),
-                float(c.get("bm25_score") or 0.0),
-            ),
-            reverse=True,
+                -float(c["rrf_score"]),
+                -float(c.get("dense_score") or 0.0),
+                -float(c.get("bm25_score") or 0.0),
+                str(c["tool_name"]),
+            )
         )
 
         if mode == "hybrid_rrf":
@@ -1038,6 +1031,7 @@ class ToolRetriever:
                 norm_action=norm_action,
                 index_version=effective_index_version,
                 shadow_mode=shadow_mode,
+                published_view=published_view,
             )
 
         # BGE-Reranker 交叉重排 + 原始分双阈值过滤 + category 温和加权 + 可选 MMR
@@ -1102,6 +1096,7 @@ class ToolRetriever:
             norm_action=norm_action,
             index_version=effective_index_version,
             shadow_mode=shadow_mode,
+            published_view=published_view,
         )
 
     async def _finalize_search(
@@ -1119,11 +1114,15 @@ class ToolRetriever:
         norm_action: str,
         index_version: str,
         shadow_mode: bool = False,
+        published_view: PublishedConfigView | None = None,
     ) -> SearchExecutionResult:
         diagnostics = self._serialize_diagnostics(diagnostics_raw)
         if not selected:
             categories = await self._list_visible_categories(
-                visible_tools, index_version=index_version, shadow_mode=shadow_mode
+                visible_tools,
+                index_version=index_version,
+                shadow_mode=shadow_mode,
+                published_view=published_view,
             )
             body: dict[str, Any] = {
                 "empty_recall": True,
@@ -1172,92 +1171,58 @@ class ToolRetriever:
         *,
         index_version: str,
         shadow_mode: bool = False,
+        published_view: PublishedConfigView | None = None,
     ) -> list[dict[str, Any]]:
         if not visible_tools:
             return []
-        if shadow_mode:
-            sql = """
-                SELECT s_idx.category, COUNT(*)::int AS tool_count
-                FROM tool_index_snapshot s_idx
-                JOIN mcp_server ms ON ms.server_name = s_idx.server_name
-                LEFT JOIN tool_registry t ON t.tool_name = s_idx.tool_name
-                WHERE s_idx.index_version = %s
-                  AND s_idx.change_type <> 'disabled'
-                  AND ms.is_enabled = TRUE
-                  AND (
-                      (t.first_published_at IS NOT NULL AND t.is_enabled = TRUE)
-                      OR (t.first_published_at IS NULL AND s_idx.is_enabled = TRUE)
-                  )
-                  AND s_idx.tool_name = ANY(%s::text[])
-                GROUP BY s_idx.category ORDER BY s_idx.category;
-            """
-        else:
-            sql = """
-                SELECT s_idx.category, COUNT(*)::int AS tool_count
-                FROM tool_index_snapshot s_idx
-                JOIN tool_registry t ON t.tool_name = s_idx.tool_name
-                JOIN mcp_server ms ON ms.server_name = t.server_name
-                WHERE s_idx.index_version = %s
-                  AND s_idx.change_type <> 'disabled'
-                  AND t.is_published = TRUE
-                  AND t.is_enabled = TRUE
-                  AND ms.is_enabled = TRUE
-                  AND s_idx.tool_name = ANY(%s::text[])
-                GROUP BY s_idx.category ORDER BY s_idx.category;
-            """
+        if not shadow_mode:
+            assert published_view is not None
+            counts: dict[str, int] = {}
+            for name in visible_tools:
+                rec = published_view.tools.get(name)
+                if rec and rec["is_published"] and rec["in_active_snapshot"] and rec["tool_enabled"] and rec["server_enabled"]:
+                    cat = str(rec["category"])
+                    counts[cat] = counts.get(cat, 0) + 1
+            return [{"category": cat, "tool_count": counts[cat]} for cat in sorted(counts)]
+        sql = """
+            SELECT s_idx.category, COUNT(*)::int AS tool_count
+            FROM tool_index_snapshot s_idx
+            JOIN mcp_server ms ON ms.server_name = s_idx.server_name
+            LEFT JOIN tool_registry t ON t.tool_name = s_idx.tool_name
+            WHERE s_idx.index_version = %s
+              AND s_idx.change_type <> 'disabled'
+              AND ms.is_enabled = TRUE
+              AND (
+                  (t.first_published_at IS NOT NULL AND t.is_enabled = TRUE)
+                  OR (t.first_published_at IS NULL AND s_idx.is_enabled = TRUE)
+              )
+              AND s_idx.tool_name = ANY(%s::text[])
+            GROUP BY s_idx.category ORDER BY s_idx.category;
+        """
         async with self.pool.connection() as conn:
             return list(await (await conn.execute(sql, (index_version, list(visible_tools)))).fetchall())
 
     async def get_visible_tool_record(
         self, tool_name: str, identity: RequestIdentity
     ) -> tuple[dict[str, Any] | None, str | None, bool]:
-        """按同一正式版本查询工具定义与最新运行配置（优先命中本地 TTLCache），并依据 PolicyEngine 校验启停与可见性。"""
-        runtime_state = await get_runtime_state(self.pool, self.redis)
-        meta_ver = f"{runtime_state.active_index_version}:{runtime_state.registry_version}"
-        rec = self.metadata_cache.get(meta_ver, tool_name)
-        meta_cache_hit = rec is not None
-        if rec is None:
-            sql = """
-                SELECT t.tool_name,
-                       COALESCE(s_idx.server_name, t.server_name) AS server_name,
-                       COALESCE(s_idx.category, t.category) AS category,
-                       t.require_approval,
-                       COALESCE(s_idx.effective_description, COALESCE(NULLIF(BTRIM(t.description_override), ''), t.description)) AS description,
-                       COALESCE(s_idx.input_schema, t.input_schema) AS input_schema,
-                       COALESCE(s_idx.examples, t.examples) AS examples,
-                       COALESCE(s_idx.constraints, t.constraints) AS constraints,
-                       t.is_published,
-                       (s_idx.tool_name IS NOT NULL) AS in_active_snapshot,
-                       t.is_enabled AS tool_enabled,
-                       COALESCE(s_idx.schema_version, t.schema_version) AS schema_version,
-                       t.cacheable, t.cache_ttl_sec,
-                       t.cache_entity_type, t.cache_entity_arg, t.cache_scope,
-                       s.is_enabled AS server_enabled, s.transport, s.url, s.timeout_sec
-                FROM tool_registry t
-                LEFT JOIN tool_index_snapshot s_idx
-                  ON s_idx.index_version = %s
-                 AND s_idx.tool_name = t.tool_name
-                 AND s_idx.change_type <> 'disabled'
-                JOIN mcp_server s ON s.server_name = COALESCE(s_idx.server_name, t.server_name)
-                WHERE t.tool_name = %s;
-            """
-            async with self.pool.connection() as conn:
-                rec = await (await conn.execute(sql, (runtime_state.active_index_version, tool_name))).fetchone()
-            if rec is None:
-                return None, "not_found", False
-            self.metadata_cache.set(meta_ver, tool_name, rec)
-
-        if not rec["is_published"] or not rec["in_active_snapshot"] or not rec["server_enabled"] or not rec["tool_enabled"]:
-            return None, "disabled", meta_cache_hit
-        effective = await self.policy_engine.resolve_permissions(
+        """直接从唯一正式配置视图 PublishedConfigView 读取工具定义并校验启停与可见性（无二次缓存套壳）。"""
+        published_view = await self.resolve_published_view()
+        raw_rec = published_view.tools.get(tool_name)
+        if raw_rec is None:
+            return None, "not_found", True
+        if not raw_rec["is_published"] or not raw_rec["in_active_snapshot"] or not raw_rec["server_enabled"] or not raw_rec["tool_enabled"]:
+            return None, "disabled", True
+        effective = self.policy_engine.resolve_permissions_from_published(
+            state=published_view.state,
+            enabled_tools=published_view.enabled_tools_for_tenant(identity.tenant_id),
+            policies=published_view.policies,
             user_id=identity.user_id,
             roles=identity.user_roles,
             tenant_id=identity.tenant_id,
-            runtime_state=runtime_state,
         )
         if tool_name not in effective.visible_tools:
-            return None, "forbidden", meta_cache_hit
-        return rec, None, meta_cache_hit
+            return None, "forbidden", True
+        return dict(raw_rec), None, True
 
     async def describe_tool(
         self,

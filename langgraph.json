@@ -21,6 +21,5 @@
       "allow_methods": ["*"],
       "allow_headers": ["*"]
     }
-  },
-  "env": ".env"
+  }
 }
