@@ -24,6 +24,52 @@ def _ser(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
     return {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in row.items()}
 
 
+def strip_nested_summary_fields(summary: Mapping[str, Any] | None) -> dict[str, Any]:
+    """剥离历史摘要中可能残留的嵌套 baseline_summary，确保评测摘要只保留当前版本自身指标。"""
+    if not isinstance(summary, Mapping):
+        return {}
+    return {k: v for k, v in summary.items() if k != "baseline_summary"}
+
+
+def _ser_eval_run(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    out = _ser(row)
+    if out is None:
+        return None
+    if isinstance(out.get("summary"), Mapping):
+        out["summary"] = strip_nested_summary_fields(out["summary"])
+    if "baseline_summary" in out:
+        raw_base = out["baseline_summary"]
+        out["baseline_summary"] = strip_nested_summary_fields(raw_base) if isinstance(raw_base, Mapping) else None
+    return out
+
+
+async def get_release_batch(pool: AsyncConnectionPool, release_id: str, *, conn: Any = None) -> dict[str, Any] | None:
+    row = await _fetch(pool, "SELECT * FROM release_batch WHERE release_id = %s;", (release_id.strip(),), conn=conn)
+    return dict(row) if row is not None else None
+
+
+async def list_added_tools_for_snapshot(pool: AsyncConnectionPool, index_version: str) -> list[str]:
+    rows = await _fetch(
+        pool,
+        "SELECT tool_name FROM tool_index_snapshot WHERE index_version=%s AND change_type='added' AND is_enabled=TRUE ORDER BY tool_name;",
+        (index_version,), many=True,
+    )
+    return [str(r["tool_name"]) for r in rows]
+
+
+async def find_recorded_release(
+    pool: AsyncConnectionPool, *, server_name: str, base_version: str, fingerprint: str, include_no_change: bool = False
+) -> str | None:
+    statuses = ["staged", "no_change"] if include_no_change else ["staged"]
+    row = await _fetch(
+        pool,
+        "SELECT release_id FROM release_batch WHERE server_name=%s AND base_version=%s "
+        "AND diff_summary->>'discovery_fingerprint'=%s AND status=ANY(%s::text[]) ORDER BY created_at DESC LIMIT 1;",
+        (server_name, base_version, fingerprint, statuses),
+    )
+    return str(row["release_id"]) if row is not None else None
+
+
 def _new_id(prefix: str) -> str:
     return f"{prefix}_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:6]}"
 
@@ -179,13 +225,26 @@ async def resolve_and_verify_release_in_tx(
     return batch, resolved, ok, reasons, dict(erow) if erow else None
 
 
-async def create_release_batch(pool: AsyncConnectionPool, *, server_name: str, base_version: str, sync_job_id: str | None = None, operator: str = "control_plane") -> dict[str, Any]:
+async def create_release_batch(
+    pool: AsyncConnectionPool, *, server_name: str, base_version: str, sync_job_id: str | None = None,
+    operator: str = "control_plane", discovery_fingerprint: str | None = None,
+) -> dict[str, Any]:
+    diff = {"discovery_fingerprint": discovery_fingerprint} if discovery_fingerprint else {}
     row = await _exec_tx(
         pool,
-        "INSERT INTO release_batch (release_id, server_name, base_version, status, sync_job_id, operator) VALUES (%s, %s, %s, 'syncing', %s, %s) RETURNING *;",
-        (_new_id("rel"), server_name, base_version, sync_job_id, operator), returning=True,
+        "INSERT INTO release_batch (release_id, server_name, base_version, status, sync_job_id, operator, diff_summary) "
+        "VALUES (%s, %s, %s, 'syncing', %s, %s, %s) RETURNING *;",
+        (_new_id("rel"), server_name, base_version, sync_job_id, operator, Jsonb(diff)), returning=True,
     )
     return dict(row)
+
+
+async def set_release_fingerprint(pool: AsyncConnectionPool, *, release_id: str, fingerprint: str) -> None:
+    await _exec_tx(
+        pool,
+        "UPDATE release_batch SET diff_summary = COALESCE(diff_summary, '{}'::jsonb) || jsonb_build_object('discovery_fingerprint', %s::text) WHERE release_id = %s;",
+        (fingerprint, release_id),
+    )
 
 
 async def complete_release_sync(pool: AsyncConnectionPool, *, release_id: str, summary: Mapping[str, Any]) -> None:
@@ -271,6 +330,7 @@ async def attach_override_candidate(
 
 async def save_eval_run(pool: AsyncConnectionPool, *, eval_run: Mapping[str, Any], bind_formal_version: str | None = None) -> dict[str, Any]:
     run_id, rid, kind, eligible = str(eval_run["eval_run_id"]), eval_run.get("release_id"), str(eval_run["run_kind"]), bool(eval_run.get("is_release_eligible"))
+    clean_summary = strip_nested_summary_fields(eval_run.get("summary"))
     async with pool.connection() as conn:
         async with conn.transaction():
             inserted = await (await conn.execute(
@@ -279,7 +339,7 @@ async def save_eval_run(pool: AsyncConnectionPool, *, eval_run: Mapping[str, Any
                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *;""",
                 (run_id, rid, kind, str(eval_run["index_version"]), eval_run.get("baseline_version"), eval_run.get("baseline_eval_run_id"),
                  eligible, Jsonb(dict(eval_run.get("retrieval_config") or {})), str(eval_run.get("eval_cases_hash") or ""),
-                 Jsonb(list(eval_run.get("eval_cases") or ())), Jsonb(dict(eval_run.get("summary") or {})),
+                 Jsonb(list(eval_run.get("eval_cases") or ())), Jsonb(clean_summary),
                  Jsonb(dict(eval_run.get("gate") or {})), Jsonb(list(eval_run.get("results") or ()))),
             )).fetchone()
             if bind_formal_version and kind == "formal_baseline":
@@ -291,7 +351,7 @@ async def save_eval_run(pool: AsyncConnectionPool, *, eval_run: Mapping[str, Any
                 if b and b["status"] != "published":
                     next_elig = (run_id if eligible else None) if (kind == "candidate_gate" and b["current_candidate_version"] == eval_run["index_version"]) else b["eligible_eval_run_id"]
                     await conn.execute("UPDATE release_batch SET eval_job_id=NULL, eligible_eval_run_id=%s, last_error=NULL WHERE release_id=%s;", (next_elig, rid))
-    return _ser(inserted) or {}
+    return _ser_eval_run(inserted) or {}
 
 
 async def get_formal_baseline(pool: AsyncConnectionPool, index_version: str, *, conn: Any = None, include_results: bool = True) -> dict[str, Any] | None:
@@ -304,7 +364,7 @@ async def get_formal_baseline(pool: AsyncConnectionPool, index_version: str, *, 
             WHERE p.index_version = %s;""",
         (index_version,), conn=conn,
     )
-    return _ser(row)
+    return _ser_eval_run(row)
 
 
 async def list_formal_baselines(pool: AsyncConnectionPool) -> list[dict[str, Any]]:
@@ -317,7 +377,7 @@ async def list_formal_baselines(pool: AsyncConnectionPool) -> list[dict[str, Any
            ORDER BY p.last_activated_at DESC;""",
         many=True,
     )
-    return [_ser(r) for r in rows]  # type: ignore[misc]
+    return [_ser_eval_run(r) for r in rows]  # type: ignore[misc]
 
 
 async def find_release_by_candidate(pool: AsyncConnectionPool, candidate_version: str, *, conn: Any = None, for_update: bool = False) -> dict[str, Any] | None:
@@ -356,7 +416,12 @@ def _derive_batch_view(
     return out
 
 
-_EVAL_META_COLS = "eval_run_id, release_id, run_kind, index_version, baseline_version, baseline_eval_run_id, is_release_eligible, retrieval_config, eval_cases_hash, summary, gate, created_at"
+_EVAL_META_SELECT = (
+    "e.eval_run_id, e.release_id, e.run_kind, e.index_version, e.baseline_version, "
+    "e.baseline_eval_run_id, e.is_release_eligible, e.retrieval_config, e.eval_cases_hash, "
+    "e.summary, e.gate, e.created_at, base_e.summary AS baseline_summary"
+)
+_EVAL_JOIN = "FROM release_eval_run e LEFT JOIN release_eval_run base_e ON base_e.eval_run_id = e.baseline_eval_run_id"
 
 
 async def list_release_batches(pool: AsyncConnectionPool, *, limit: int = 30, server_name: str | None = None, running_job_ids: Collection[str] = (), settings: Settings | None = None) -> list[dict[str, Any]]:
@@ -369,15 +434,15 @@ async def list_release_batches(pool: AsyncConnectionPool, *, limit: int = 30, se
         rows = await _fetch(
             pool,
             f"""SELECT b.*,
-                       (SELECT row_to_json(t) FROM (SELECT {_EVAL_META_COLS} FROM release_eval_run WHERE release_id=b.release_id ORDER BY created_at DESC LIMIT 1) t) AS latest_eval_json,
-                       (SELECT row_to_json(t) FROM (SELECT {_EVAL_META_COLS} FROM release_eval_run WHERE eval_run_id=b.eligible_eval_run_id) t) AS eligible_eval_json
+                       (SELECT row_to_json(t) FROM (SELECT {_EVAL_META_SELECT} {_EVAL_JOIN} WHERE e.release_id=b.release_id ORDER BY e.created_at DESC LIMIT 1) t) AS latest_eval_json,
+                       (SELECT row_to_json(t) FROM (SELECT {_EVAL_META_SELECT} {_EVAL_JOIN} WHERE e.eval_run_id=b.eligible_eval_run_id) t) AS eligible_eval_json
                 FROM release_batch b {where} ORDER BY b.created_at DESC LIMIT %s;""",
             params, conn=conn, many=True,
         )
     return [
         _derive_batch_view(
             {k: v for k, v in r.items() if k not in ("latest_eval_json", "eligible_eval_json")},
-            state=state, eligible_eval=r.get("eligible_eval_json"), latest_eval=r.get("latest_eval_json"),
+            state=state, eligible_eval=_ser_eval_run(r.get("eligible_eval_json")), latest_eval=_ser_eval_run(r.get("latest_eval_json")),
             active_baseline=active_base, current_cfg=cfg, running_job_ids=running_job_ids, include_heavy=False,
         )
         for r in rows
@@ -392,11 +457,14 @@ async def get_release_batch_detail(pool: AsyncConnectionPool, release_id: str, *
             return None
         state = await read_runtime_state_from_pg(pool, conn=conn)
         active_base = await get_formal_baseline(pool, state.active_index_version, conn=conn, include_results=False)
-        eval_rows = await _fetch(pool, f"SELECT {_EVAL_META_COLS} FROM release_eval_run WHERE release_id=%s ORDER BY created_at DESC;", (release_id,), conn=conn, many=True)
-        latest_full = _ser(await _fetch(pool, "SELECT * FROM release_eval_run WHERE eval_run_id=%s;", (eval_rows[0]["eval_run_id"],), conn=conn)) if eval_rows else None
+        eval_rows = await _fetch(pool, f"SELECT {_EVAL_META_SELECT} {_EVAL_JOIN} WHERE e.release_id=%s ORDER BY e.created_at DESC;", (release_id,), conn=conn, many=True)
+        latest_full = (
+            _ser_eval_run(await _fetch(pool, f"SELECT e.*, base_e.summary AS baseline_summary {_EVAL_JOIN} WHERE e.eval_run_id=%s;", (eval_rows[0]["eval_run_id"],), conn=conn))
+            if eval_rows else None
+        )
         if latest_full:
             latest_full.pop("eval_cases", None)
-    eval_list = [_ser(r) for r in eval_rows]
+    eval_list = [_ser_eval_run(r) for r in eval_rows]
     eligible_eval = next((e for e in eval_list if e and e["eval_run_id"] == row.get("eligible_eval_run_id")), None)
     detail = _derive_batch_view(row, state=state, eligible_eval=eligible_eval, latest_eval=latest_full, active_baseline=active_base, current_cfg=cfg, running_job_ids=running_job_ids, include_heavy=True)
     detail["eval_runs"] = eval_list

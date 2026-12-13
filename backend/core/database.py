@@ -9,13 +9,15 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import json
 import sys
+import time
 from typing import Any
 
 import redis.asyncio as aioredis
-from langchain_openai import OpenAIEmbeddings
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from loguru import logger
 from pgvector.psycopg import register_vector_async
 from psycopg.rows import dict_row
@@ -123,6 +125,87 @@ def create_reranker(settings: Settings | None = None):
         model=cfg.rerank_model,
         timeout_sec=cfg.rerank_timeout_sec,
     )
+
+
+def create_chat_llm(
+    settings: Settings | None = None,
+    *,
+    use_fallback: bool = False,
+    temperature: float = 0.0,
+    timeout: float | None = None,
+    max_retries: int | None = None,
+    **kwargs: Any,
+) -> ChatOpenAI | None:
+    """统一构造主/备 ChatOpenAI 客户端；use_fallback=True 且未配置备模型时返回 None。"""
+    cfg = settings or get_settings()
+    has_fb = bool(
+        cfg.fallback_llm_model.strip() and cfg.fallback_openai_api_key.strip() and cfg.fallback_openai_base_url.strip()
+    )
+    if use_fallback:
+        if not has_fb:
+            return None
+        return ChatOpenAI(
+            model=cfg.fallback_llm_model, api_key=cfg.fallback_openai_api_key, base_url=cfg.fallback_openai_base_url,
+            temperature=temperature, timeout=60.0 if timeout is None else timeout,
+            max_retries=1 if max_retries is None else max_retries, **kwargs,
+        )
+    return ChatOpenAI(
+        model=cfg.llm_model, api_key=cfg.openai_api_key, base_url=cfg.openai_base_url,
+        temperature=temperature, timeout=30.0 if timeout is None else timeout,
+        max_retries=(0 if has_fb else 1) if max_retries is None else max_retries, **kwargs,
+    )
+
+
+def build_chat_runnable_with_fallback(
+    *, configure: Callable[[Any], Any], settings: Settings | None = None, llm: Any = None,
+) -> tuple[Any, str, str | None, bool]:
+    """基于 LangChain 官方 with_listeners + with_fallbacks 构建并发安全的主备 Runnable。"""
+    cfg = settings or get_settings()
+    if llm is not None:
+        return configure(llm), str(getattr(llm, "model_name", None) or getattr(llm, "model", None) or cfg.llm_model), None, True
+    primary = create_chat_llm(cfg, use_fallback=False)
+    assert primary is not None
+    fallback = create_chat_llm(cfg, use_fallback=True)
+    if fallback is None:
+        return configure(primary), cfg.llm_model, None, False
+
+    def _err_summary(run: Any) -> str:
+        lines = str(getattr(run, "error", "") or "").strip().splitlines()
+        return lines[-1] if lines else "Error"
+
+    def _on_primary_err(run: Any, config: Any) -> None:
+        st = (config.get("configurable") or {}).get("_fb")
+        if st is not None and st["fallback_reason"] is None:
+            st["fallback_reason"] = _err_summary(run)
+            logger.error("{} 主 LLM ({}) 失败，显式切换至备模型 ({}): {}", st["label"], st["primary_model"], st["fallback_model"], st["fallback_reason"])
+
+    def _on_fb_start(_run: Any, config: Any) -> None:
+        st = (config.get("configurable") or {}).get("_fb")
+        if st is not None:
+            st["used_fallback"], st["model_used"] = True, st["fallback_model"]
+
+    def _on_fb_err(run: Any, config: Any) -> None:
+        st = (config.get("configurable") or {}).get("_fb")
+        if st is not None:
+            logger.error("{} 备 LLM ({}) 亦失败: {}", st["label"], st["fallback_model"], _err_summary(run))
+
+    runnable = configure(primary).with_listeners(on_error=_on_primary_err).with_fallbacks(
+        [configure(fallback).with_listeners(on_start=_on_fb_start, on_error=_on_fb_err)]
+    )
+    return runnable, cfg.llm_model, cfg.fallback_llm_model, False
+
+
+async def invoke_chat_runnable_with_fallback(
+    runnable: Any, messages: Sequence[Any], *, primary_model: str, fallback_model: str | None, context_label: str, custom_llm: bool = False,
+) -> tuple[Any, dict[str, Any]]:
+    """执行主备 Runnable 并返回 (输出, {primary_model, model_used, used_fallback, fallback_reason, latency_ms})。"""
+    t0 = time.perf_counter()
+    st = {"primary_model": primary_model, "fallback_model": fallback_model, "model_used": primary_model, "used_fallback": False, "fallback_reason": None, "label": context_label}
+    res = await (runnable.ainvoke(messages) if custom_llm else runnable.ainvoke(messages, config={"configurable": {"_fb": st}}))
+    return res, {
+        "primary_model": primary_model, "model_used": st["model_used"], "used_fallback": st["used_fallback"],
+        "fallback_reason": st["fallback_reason"], "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
+    }
 
 
 def _row_to_runtime_state(row: dict[str, Any] | None) -> RuntimeVersionState:
@@ -386,87 +469,73 @@ async def get_runtime_state(
     return state
 
 
-async def get_registry_version(pool: AsyncConnectionPool, redis_client: aioredis.Redis) -> str:
-    """读取工具注册表当前权威版本号（用于元数据缓存、检索缓存与 BM25 快照逻辑失效）。"""
-    return str((await get_runtime_state(pool, redis_client)).registry_version)
+async def bump_runtime_version_in_tx(
+    conn: Any,
+    *,
+    bump_registry: bool = False,
+    bump_perm: bool = False,
+    require_state: bool = True,
+) -> RuntimeVersionState | None:
+    """在当前 PostgreSQL 事务内串行递增运行版本号并返回最新权威状态。"""
+    reg_delta = 1 if bump_registry else 0
+    perm_delta = 1 if bump_perm else 0
+    row = await (
+        await conn.execute(
+            """
+            UPDATE gateway_runtime_state
+            SET registry_version = registry_version + %s,
+                perm_version = perm_version + %s,
+                updated_at = NOW()
+            WHERE id = 1
+            RETURNING active_index_version, prev_index_version, registry_version, perm_version;
+            """,
+            (reg_delta, perm_delta),
+        )
+    ).fetchone()
+    if row is None and not require_state:
+        return None
+    return _row_to_runtime_state(row)
 
 
-async def get_perm_version(pool: AsyncConnectionPool, redis_client: aioredis.Redis) -> str:
-    """读取权限策略当前权威版本号。"""
-    return str((await get_runtime_state(pool, redis_client)).perm_version)
-
-
-async def get_active_index_version(pool: AsyncConnectionPool, redis_client: aioredis.Redis) -> str:
-    """读取当前正式生效索引版本号（以 PostgreSQL 为权威，Redis 仅作可重建副本）。"""
-    return (await get_runtime_state(pool, redis_client)).active_index_version
-
-
-async def get_prev_index_version(pool: AsyncConnectionPool, redis_client: aioredis.Redis) -> str | None:
-    """读取上一正式版本索引号（用于回滚；以 PostgreSQL 为权威）。"""
-    return (await get_runtime_state(pool, redis_client)).prev_index_version
-
-
-async def bump_registry_version(
+async def bump_runtime_version(
     pool: AsyncConnectionPool,
     redis_client: aioredis.Redis,
     *,
-    event_type: str = "registry_bump",
-) -> int:
-    """在 PostgreSQL 事务内递增 registry_version，提交成功后刷新 Redis 副本并广播运行时变更事件。"""
+    bump_registry: bool = False,
+    bump_perm: bool = False,
+    event_type: str | None = None,
+) -> RuntimeVersionState:
+    """在 PostgreSQL 事务内递增运行版本号，提交成功后刷新 Redis 副本并按需广播变更事件。"""
+    if not bump_registry and not bump_perm:
+        raise ValueError("bump_registry 与 bump_perm 不能同时为 False")
+    eff_event = event_type or ("policy_bump" if bump_perm and not bump_registry else "registry_bump")
     async with pool.connection() as conn:
         async with conn.transaction():
-            row = await (
-                await conn.execute(
-                    """
-                    UPDATE gateway_runtime_state
-                    SET registry_version = registry_version + 1, updated_at = NOW()
-                    WHERE id = 1
-                    RETURNING active_index_version, prev_index_version, registry_version, perm_version;
-                    """
-                )
-            ).fetchone()
-            new_state = _row_to_runtime_state(row)
+            new_state = await bump_runtime_version_in_tx(
+                conn,
+                bump_registry=bump_registry,
+                bump_perm=bump_perm,
+                require_state=True,
+            )
+            assert new_state is not None
     try:
         await sync_runtime_state_to_redis(
-            redis_client, new_state, pool=pool, notify_policy=False, notify_runtime=True, event_type=event_type
+            redis_client,
+            new_state,
+            pool=pool,
+            notify_policy=bump_perm,
+            notify_runtime=True,
+            event_type=eff_event,
         )
     except Exception as exc:
         raise PostCommitSyncError(
-            f"PostgreSQL registry_version={new_state.registry_version} 已提交，但 Redis 副本刷新/通知失败: {type(exc).__name__}: {exc}",
+            f"PostgreSQL 运行版本已提交 (reg={new_state.registry_version}, perm={new_state.perm_version})，"
+            f"但 Redis 副本刷新/通知失败: {type(exc).__name__}: {exc}",
             committed_result=new_state.to_dict(),
         ) from exc
-    logger.info("已递增权威工具注册表版本号: registry_version={}", new_state.registry_version)
-    return new_state.registry_version
-
-
-async def bump_perm_version(
-    pool: AsyncConnectionPool,
-    redis_client: aioredis.Redis,
-    *,
-    event_type: str = "policy_bump",
-) -> int:
-    """在 PostgreSQL 事务内递增 perm_version，提交成功后刷新 Redis 副本并广播权限失效事件。"""
-    async with pool.connection() as conn:
-        async with conn.transaction():
-            row = await (
-                await conn.execute(
-                    """
-                    UPDATE gateway_runtime_state
-                    SET perm_version = perm_version + 1, updated_at = NOW()
-                    WHERE id = 1
-                    RETURNING active_index_version, prev_index_version, registry_version, perm_version;
-                    """
-                )
-            ).fetchone()
-            new_state = _row_to_runtime_state(row)
-    try:
-        await sync_runtime_state_to_redis(
-            redis_client, new_state, pool=pool, notify_policy=True, notify_runtime=True, event_type=event_type
-        )
-    except Exception as exc:
-        raise PostCommitSyncError(
-            f"PostgreSQL perm_version={new_state.perm_version} 已提交，但 Redis 副本刷新/通知失败: {type(exc).__name__}: {exc}",
-            committed_result=new_state.to_dict(),
-        ) from exc
-    logger.info("已递增并广播权威权限策略版本号: perm_version={}", new_state.perm_version)
-    return new_state.perm_version
+    logger.info(
+        "已递增并广播权威运行版本号: registry_version={}, perm_version={}",
+        new_state.registry_version,
+        new_state.perm_version,
+    )
+    return new_state

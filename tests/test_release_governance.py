@@ -18,6 +18,7 @@ from backend.control.release import (
     rollback_index_version,
 )
 from backend.control.release_store import (
+    _ser_eval_run,
     attach_override_candidate,
     build_retrieval_config_snapshot,
     complete_release_sync,
@@ -31,6 +32,7 @@ from backend.control.release_store import (
     merge_eval_cases,
     save_eval_run,
     set_release_eval_job,
+    strip_nested_summary_fields,
     update_release_eval_cases,
 )
 from backend.control.snapshot import clone_snapshot, generate_candidate_version
@@ -167,6 +169,33 @@ def test_evaluate_release_eligibility_matrix() -> None:
         current_retrieval_cfg={**cfg, "rerank_model": "other-reranker"},
     )
     assert not ok_cfg
+
+
+def test_eval_summary_strips_nested_baseline_summary() -> None:
+    """确保评测摘要持久化与读取均只保留单层自身指标，防止连续发布造成递归嵌套膨胀。"""
+    nested = {
+        "recall_at_k": 0.98,
+        "mrr": 0.96,
+        "baseline_summary": {
+            "recall_at_k": 0.97,
+            "baseline_summary": {"recall_at_k": 0.95},
+        },
+    }
+    clean = strip_nested_summary_fields(nested)
+    assert clean == {"recall_at_k": 0.98, "mrr": 0.96}
+    assert "baseline_summary" not in clean
+
+    serialized = _ser_eval_run(
+        {
+            "eval_run_id": "eval_v3",
+            "summary": nested,
+            "baseline_summary": nested["baseline_summary"],
+        }
+    )
+    assert serialized is not None
+    assert "baseline_summary" not in serialized["summary"]
+    assert serialized["baseline_summary"] == {"recall_at_k": 0.97}
+    assert "baseline_summary" not in serialized["baseline_summary"]
 
 
 # ==================== 真实 PostgreSQL + Redis + FastAPI 集成闭环测试 ====================
@@ -307,11 +336,15 @@ async def test_release_gate_enforcement_consecutive_batches_concurrency_and_roll
         assert restored_base is not None
         assert case_b1["id"] not in {c["id"] for c in restored_base["eval_cases"]}
 
-        # 7. 验证列表查询零异常且能看到批次与过期标记
+        # 7. 验证列表查询零异常且能看到批次与过期标记，同时摘要无嵌套且按 baseline_eval_run_id 组合顶层 baseline_summary
         batches = await list_release_batches(pool, limit=10)
         assert any(b["release_id"] == rel1 and b["status"] == "published" for b in batches)
         detail1 = await get_release_batch_detail(pool, rel1)
         assert detail1 is not None and len(detail1["eval_runs"]) >= 2
+        assert detail1["latest_eval"] is not None
+        assert "baseline_summary" not in (detail1["latest_eval"].get("summary") or {})
+        assert detail1["latest_eval"].get("baseline_summary") is not None
+        assert "baseline_summary" not in detail1["latest_eval"]["baseline_summary"]
     finally:
         if (await read_runtime_state_from_pg(pool)).active_index_version != orig_active:
             await rollback_index_version(orig_active, pool=pool, redis_client=redis_client)

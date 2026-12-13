@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import copy
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 from functools import partial
 import hashlib
 import inspect
 import json
-from pathlib import Path
 import time
 from typing import TYPE_CHECKING, Any
 import uuid
@@ -19,27 +17,25 @@ import uuid
 import redis.asyncio as aioredis
 from fastmcp import Client
 from fastmcp.client.messages import MessageHandler
-from fastmcp.utilities.json_schema import dereference_refs
 from langchain_openai import OpenAIEmbeddings
 from loguru import logger
 from mcp.client.subscriptions import ListenNotSupportedError, SubscriptionLost
 from psycopg_pool import AsyncConnectionPool
 
-from backend.control.onboarding import (
-    build_candidate_eval_cases, build_embedding_text, bump_schema_version,
-    compute_raw_schema_hash, compute_schema_hash, compute_tool_content_hash,
-    inspect_tool_quality, normalize_tool_metadata, rewrite_tool_description_offline,
-)
+from backend.control.onboarding import compute_raw_schema_hash, govern_remote_tool, has_live_tool_diff
 from backend.control.registry import managed_control_deps
-from backend.control.release_store import complete_release_sync, create_release_batch, fail_release_stage
-from backend.control.snapshot import clean_roles, embed_changed_tools, generate_candidate_version, persist_candidate_snapshot
+from backend.control.release_store import (
+    complete_release_sync, create_release_batch, fail_release_stage, find_recorded_release, set_release_fingerprint,
+)
+from backend.control.snapshot import (
+    embed_changed_tools, generate_candidate_version, load_sync_baseline_rows, persist_candidate_snapshot,
+)
 from backend.core.database import read_runtime_state_from_pg
 from backend.core.server_registry import (
-    GatewayPolicyConfig, MCPServerConfig, get_gateway_policy_config, get_server_by_name, list_registered_servers,
+    MCPServerConfig, get_gateway_policy_config, get_server_by_name, list_registered_servers,
 )
-from backend.core.settings import Settings
 from backend.gateway.cache import build_downstream_cache_config
-from backend.gateway.retriever import get_synonyms_config, strip_reserved_schema_fields
+from backend.gateway.retriever import get_synonyms_config
 
 if TYPE_CHECKING:
     from backend.control.api.jobs import GovernanceJobManager
@@ -65,58 +61,6 @@ def compute_discovery_fingerprint(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
-def _schema_has_refs(schema: Any) -> bool:
-    return isinstance(schema, Mapping) and (
-        "$defs" in schema or "$ref" in schema or "definitions" in schema
-        or any(_schema_has_refs(v) for v in schema.values() if isinstance(v, Mapping))
-    )
-
-
-def _is_raw_schema_equivalent(prev: Mapping[str, Any] | None, raw_schema: Mapping[str, Any], raw_schema_hash: str) -> bool:
-    """兼容 FastMCP 传输时展开 $defs/$ref 的等价 Schema，避免未变工具误判更新。"""
-    if prev is None:
-        return False
-    if prev.get("raw_schema_hash") == raw_schema_hash:
-        return True
-    prev_schema = prev.get("input_schema")
-    if isinstance(prev_schema, Mapping) and (_schema_has_refs(prev_schema) or _schema_has_refs(raw_schema)):
-        try:
-            return compute_raw_schema_hash(dereference_refs(copy.deepcopy(dict(prev_schema)))) == compute_raw_schema_hash(
-                dereference_refs(copy.deepcopy(dict(raw_schema)))
-            )
-        except Exception:
-            return False
-    return False
-
-
-def _is_raw_unchanged(prev: Mapping[str, Any] | None, raw_desc: str, raw_schema: Mapping[str, Any], raw_schema_hash: str) -> bool:
-    return bool(prev is not None and prev["raw_description"] == raw_desc and _is_raw_schema_equivalent(prev, raw_schema, raw_schema_hash))
-
-
-def _is_live_tool_unchanged(
-    tool: Any, active_rows: Mapping[str, Any], registry_rows: Mapping[str, Any], policy: GatewayPolicyConfig, settings: Settings
-) -> bool:
-    """判断单个远端工具相对当前正式快照是否完全未变（不在正式快照的新工具恒返回 False）。"""
-    prev_live = active_rows.get(tool.name)
-    if prev_live is None:
-        return False
-    raw_desc = tool.description or ""
-    raw_schema = getattr(tool, "input_schema", None) or {"type": "object", "properties": {}}
-    if not _is_raw_unchanged(prev_live, raw_desc, raw_schema, compute_raw_schema_hash(raw_schema)):
-        return False
-    prev_reg = registry_rows.get(tool.name)
-    raw_ovr = (prev_reg or {}).get("description_override") or prev_live.get("description_override")
-    eff_desc = (raw_ovr.strip() if isinstance(raw_ovr, str) and raw_ovr.strip() else None) or prev_live["description"]
-    prev_eff = (prev_live.get("description_override") or "").strip() or prev_live["description"]
-    new_shash = compute_schema_hash(prev_live["input_schema"], policy.stripped_fields)
-    chash = (
-        prev_live["content_hash"]
-        if eff_desc == prev_eff
-        else compute_tool_content_hash(build_embedding_text(tool.name, prev_live["category"], eff_desc, prev_live["input_schema"], policy.stripped_fields), settings.embedding_model)
-    )
-    return (prev_live.get("schema_hash") or "") == new_shash and prev_live["content_hash"] == chash and prev_live["effective_description"] == eff_desc
-
-
 async def _emit(
     on_event: Callable[[dict[str, Any]], Any | Awaitable[Any]] | None,
     event: str, *, step: int | None = None, message: str = "", payload: dict[str, Any] | None = None,
@@ -128,41 +72,14 @@ async def _emit(
         await res
 
 
-async def _find_recorded_release(
-    pool: AsyncConnectionPool, *, server_name: str, base_version: str, fingerprint: str, include_no_change: bool = False
-) -> str | None:
-    statuses = ["staged", "no_change"] if include_no_change else ["staged"]
-    async with pool.connection() as conn:
-        row = await (
-            await conn.execute(
-                "SELECT release_id FROM release_batch WHERE server_name = %s AND base_version = %s "
-                "AND diff_summary->>'discovery_fingerprint' = %s AND status = ANY(%s::text[]) ORDER BY created_at DESC LIMIT 1;",
-                (server_name, base_version, fingerprint, statuses),
-            )
-        ).fetchone()
-    return str(row["release_id"]) if row is not None else None
-
-
 async def stage_server_sync(
-    server_name: str,
-    *,
-    force: bool = False,
-    disable_missing: bool = False,
-    target_roles: Sequence[str] | None = None,
-    export_eval_path: Path | None = None,
-    eval_set_name: str | None = None,
-    release_id: str | None = None,
-    sync_job_id: str | None = None,
-    operator: str = "control_plane",
-    skip_if_unchanged_or_staged: bool = False,
-    rewrite_llm: Any = None,
-    on_event: Callable[[dict[str, Any]], Any | Awaitable[Any]] | None = None,
-    downstream_client: Client | None = None,
-    pool: AsyncConnectionPool | None = None,
-    redis_client: aioredis.Redis | None = None,
-    embeddings: OpenAIEmbeddings | None = None,
+    server_name: str, *, force: bool = False, disable_missing: bool = False, target_roles: Sequence[str] | None = None,
+    release_id: str | None = None, sync_job_id: str | None = None,
+    operator: str = "control_plane", skip_if_unchanged_or_staged: bool = False, rewrite_llm: Any = None,
+    on_event: Callable[[dict[str, Any]], Any | Awaitable[Any]] | None = None, downstream_client: Client | None = None,
+    pool: AsyncConnectionPool | None = None, redis_client: aioredis.Redis | None = None, embeddings: OpenAIEmbeddings | None = None,
 ) -> dict[str, Any]:
-    """①②③ 拉取下游 tools/list → 3.7 质检重写与规范化 → 构建隔离影子快照并持久化 Release 批次。"""
+    """①②③ 流程编排：拉取 tools/list → onboarding 单工具治理 → snapshot 向量与影子快照落库 → Release 批次持久化。"""
     policy = get_gateway_policy_config()
     async with managed_control_deps(pool=pool, redis_client=redis_client, embeddings=embeddings, need_embeddings=True) as (
         settings, eff_pool, _, eff_emb
@@ -178,57 +95,34 @@ async def stage_server_sync(
         async with downstream_client or Client(
             server.build_transport(), timeout=server.timeout_sec, cache=build_downstream_cache_config()
         ) as client:
-            eff_lc = _supports_list_changed(client)
-            remote_tools = await client.list_tools(cache_mode="refresh")
+            eff_lc, remote_tools = _supports_list_changed(client), await client.list_tools(cache_mode="refresh")
         eff_fetch_ms = round((time.perf_counter() - t_fetch) * 1000, 2)
 
         active_version = (await read_runtime_state_from_pg(eff_pool)).active_index_version
-        async with eff_pool.connection() as conn:
-            active_rows = {
-                str(r["tool_name"]): dict(r)
-                for r in await (await conn.execute("SELECT * FROM tool_index_snapshot WHERE index_version = %s AND change_type <> 'disabled';", (active_version,))).fetchall()
-            }
-            registry_rows = {
-                str(r["tool_name"]): dict(r)
-                for r in await (await conn.execute("SELECT * FROM tool_registry WHERE server_name = %s;", (server.server_name,))).fetchall()
-            }
-
-        fingerprint = compute_discovery_fingerprint(
-            active_version=active_version, server_name=server.server_name, remote_tools=remote_tools, disable_missing=disable_missing
-        )
+        active_rows, registry_rows = await load_sync_baseline_rows(eff_pool, active_version=active_version, server_name=server.server_name)
+        fingerprint = compute_discovery_fingerprint(active_version=active_version, server_name=server.server_name, remote_tools=remote_tools, disable_missing=disable_missing)
         remote_names = {str(t.name) for t in remote_tools}
-        missing_from_remote = sorted(
-            n for n, r in active_rows.items()
-            if r["server_name"] == server.server_name and r["change_type"] != "disabled" and n not in remote_names
-        )
+        missing_from_remote = sorted(n for n, r in active_rows.items() if r["server_name"] == server.server_name and n not in remote_names)
         missing_disabled = list(missing_from_remote) if disable_missing else []
 
-        # 自动发现跳过判定：完整覆盖新增/更新/缺失，且仅认当前正式基线下的有效待发批次
         if skip_if_unchanged_or_staged and not force:
-            has_tool_diff = any(not _is_live_tool_unchanged(t, active_rows, registry_rows, policy, settings) for t in remote_tools)
-            has_cand_diff = has_tool_diff or bool(missing_disabled)
+            has_cand_diff = bool(missing_disabled) or any(has_live_tool_diff(t, active_rows, registry_rows, policy, settings) for t in remote_tools)
+            skip_base = {"skipped": True, "server_name": server.server_name, "active_index_version": active_version, "candidate_version": None, "synced_embedded": 0, "reused_embeddings": 0, "missing_from_remote_tools": missing_from_remote, "list_changed_supported": eff_lc, "fetch_ms": eff_fetch_ms, "discovery_fingerprint": fingerprint}
             if not has_cand_diff and not missing_from_remote:
-                return {"skipped": True, "reason": "unchanged", "server_name": server.server_name, "active_index_version": active_version, "candidate_version": None, "synced_embedded": 0, "reused_embeddings": 0, "unchanged_skipped": len(remote_tools), "missing_from_remote_tools": [], "list_changed_supported": eff_lc, "fetch_ms": eff_fetch_ms, "discovery_fingerprint": fingerprint}
-            existing_rel = await _find_recorded_release(
-                eff_pool, server_name=server.server_name, base_version=active_version, fingerprint=fingerprint, include_no_change=not has_cand_diff
-            )
+                return {**skip_base, "reason": "unchanged", "unchanged_skipped": len(remote_tools)}
+            existing_rel = await find_recorded_release(eff_pool, server_name=server.server_name, base_version=active_version, fingerprint=fingerprint, include_no_change=not has_cand_diff)
             if existing_rel is not None:
-                return {"skipped": True, "reason": "already_staged", "release_id": existing_rel, "server_name": server.server_name, "active_index_version": active_version, "candidate_version": None, "synced_embedded": 0, "reused_embeddings": 0, "missing_from_remote_tools": missing_from_remote, "list_changed_supported": eff_lc, "fetch_ms": eff_fetch_ms, "discovery_fingerprint": fingerprint}
+                return {**skip_base, "reason": "already_staged", "release_id": existing_rel}
 
         if release_id and release_id.strip():
             eff_release_id = release_id.strip()
+            await set_release_fingerprint(eff_pool, release_id=eff_release_id, fingerprint=fingerprint)
         else:
-            batch = await create_release_batch(eff_pool, server_name=server.server_name, base_version=active_version, sync_job_id=sync_job_id, operator=operator)
+            batch = await create_release_batch(eff_pool, server_name=server.server_name, base_version=active_version, sync_job_id=sync_job_id, operator=operator, discovery_fingerprint=fingerprint)
             eff_release_id = str(batch["release_id"])
-        async with eff_pool.connection() as conn:
-            async with conn.transaction():
-                await conn.execute(
-                    "UPDATE release_batch SET diff_summary = COALESCE(diff_summary, '{}'::jsonb) || jsonb_build_object('discovery_fingerprint', %s::text) WHERE release_id = %s;",
-                    (fingerprint, eff_release_id),
-                )
 
         try:
-            remote_total = len(remote_tools)
+            remote_total, synonyms = len(remote_tools), get_synonyms_config()
             logger.info("从下游服务 {} ({}, listChanged={}) 拉取到 {} 个工具", server.server_name, server.url, eff_lc, remote_total)
             await _emit(
                 on_event, "downstream_fetched", step=1,
@@ -236,7 +130,6 @@ async def stage_server_sync(
                 payload={"release_id": eff_release_id, "base_version": active_version, "server_name": server.server_name, "url": server.url, "transport": server.transport, "list_changed_supported": eff_lc, "remote_total": remote_total, "fetch_ms": eff_fetch_ms},
             )
 
-            synonyms = get_synonyms_config()
             rewritten_count = classified_count = unchanged_count = 0
             to_embed, reused_changed, added_names, updated_names, schema_bumped_names = [], [], [], [], []
             generated_eval_cases: list[dict[str, Any]] = []
@@ -244,151 +137,29 @@ async def stage_server_sync(
 
             for idx, tool in enumerate(remote_tools, 1):
                 tname = str(tool.name)
-                raw_desc = tool.description or ""
-                raw_schema = dict(getattr(tool, "input_schema", None) or {"type": "object", "properties": {}})
-                raw_schema_hash = compute_raw_schema_hash(raw_schema)
-                stripped_reserved = sorted((set((raw_schema.get("properties") or {}).keys()) | set(raw_schema.get("required") or [])) & set(policy.stripped_fields))
+                async def _on_llm_start(mode: str, issues: list[str], _idx: int = idx, _name: str = tname) -> None:
+                    await _emit(on_event, "tool_llm_start", step=2, message=f"[{_idx}/{remote_total}] 正在调用离线 LLM 处理 {_name} ({mode})", payload={"index": _idx, "total": remote_total, "tool_name": _name, "governance_mode": mode, "quality_issues": issues})
 
-                prev_live, prev_reg = active_rows.get(tname), registry_rows.get(tname)
-                prev, is_new = (prev_live or prev_reg), (prev_live is None)
-                was_published = bool(prev_reg is not None and prev_reg.get("first_published_at") is not None)
-                raw_ovr = (prev_reg or {}).get("description_override") or (prev_live or {}).get("description_override")
-                desc_override = raw_ovr.strip() if isinstance(raw_ovr, str) and raw_ovr.strip() else None
-                roles = clean_roles(target_roles) if is_new else clean_roles((prev_live or {}).get("target_roles"))
-
-                runtime_src = prev_reg if prev_reg is not None else prev_live
-                require_approval = bool(runtime_src["require_approval"]) if runtime_src is not None else False
-                eff_raw_schema_hash = str(prev["raw_schema_hash"]) if (prev and _is_raw_schema_equivalent(prev, raw_schema, raw_schema_hash) and prev.get("raw_schema_hash")) else raw_schema_hash
-
-                quality_issues, llm_triggered, llm_trace, applied_param_patches, tool_eval_cases = [], False, None, {}, []
-                reuse_prev_chash = False
-                if _is_raw_unchanged(prev, raw_desc, raw_schema, raw_schema_hash) and not force:
-                    assert prev is not None
-                    governance_mode, category = "reused_cached_rewrite", prev["category"]
-                    tdesc, tschema, tconstraints = prev["description"], prev["input_schema"], prev["constraints"] or []
-                    reuse_prev_chash = True
-                else:
-                    clean_qc = strip_reserved_schema_fields(raw_schema, policy.stripped_fields)
-                    quality_issues = inspect_tool_quality(raw_desc, clean_qc)
-                    governance_mode = "rewrite_and_classify" if quality_issues else "classify_only_keep_raw"
-                    await _emit(
-                        on_event, "tool_llm_start", step=2,
-                        message=f"[{idx}/{remote_total}] 正在调用离线 LLM 处理 {tname} ({governance_mode})",
-                        payload={"index": idx, "total": remote_total, "tool_name": tname, "governance_mode": governance_mode, "quality_issues": quality_issues},
-                    )
-                    trace_buf: dict[str, Any] = {}
-                    llm_out = await rewrite_tool_description_offline(
-                        tool_name=tname, raw_description=raw_desc, clean_schema=clean_qc, server_name=server.server_name,
-                        known_categories=synonyms.known_categories, examples=(prev or {}).get("examples") or (),
-                        issues=quality_issues, llm=rewrite_llm, settings=settings, trace_out=trace_buf,
-                    )
-                    llm_triggered, llm_trace, category = True, trace_buf, llm_out.category
-                    rewritten = llm_out if quality_issues else None
-                    rewritten_count += int(bool(quality_issues))
-                    classified_count += int(not quality_issues)
-                    if llm_out.eval_queries:
-                        tool_eval_cases = build_candidate_eval_cases(tool_name=tname, queries=llm_out.eval_queries, roles=roles)
-                        generated_eval_cases.extend(tool_eval_cases)
-                    norm = normalize_tool_metadata(
-                        tool_name=tname, raw_description=raw_desc, raw_input_schema=raw_schema,
-                        stripped_fields=policy.stripped_fields, rewritten=rewritten, existing_constraints=prev["constraints"] if prev else (),
-                    )
-                    tdesc, tschema, tconstraints = norm["description"], norm["input_schema"], norm["constraints"]
-                    stripped_reserved, applied_param_patches = norm["stripped_reserved_fields"], norm["applied_param_patches"]
-
-                cacheable = bool(runtime_src["cacheable"]) if runtime_src else False
-                cache_ttl_sec = int(runtime_src["cache_ttl_sec"]) if runtime_src else 0
-                cache_scope = (runtime_src.get("cache_scope") if runtime_src else None) or "private"
-                ce_type, ce_arg = (runtime_src.get("cache_entity_type"), runtime_src.get("cache_entity_arg")) if runtime_src else (None, None)
-
-                eff_desc = desc_override or tdesc
-                new_shash = compute_schema_hash(tschema, policy.stripped_fields)
-                prev_shash, prev_sver = ((prev.get("schema_hash") or ""), (prev.get("schema_version") or "")) if prev else ("", "")
-                schema_bumped = bool(prev and prev_shash and prev_shash != new_shash)
-                if prev is None:
-                    schema_version = bump_schema_version(None, new_shash)
-                elif schema_bumped:
-                    schema_version = bump_schema_version(prev_sver, new_shash)
+                g = await govern_remote_tool(
+                    tool=tool, server_name=server.server_name, prev_live=active_rows.get(tname), prev_reg=registry_rows.get(tname),
+                    policy=policy, settings=settings, synonyms=synonyms, target_roles=target_roles, force=force, rewrite_llm=rewrite_llm, on_llm_start=_on_llm_start,
+                )
+                rewritten_count, classified_count = rewritten_count + int(g["rewritten"]), classified_count + int(g["classified"])
+                if g["schema_bumped"]:
                     schema_bumped_names.append(tname)
-                else:
-                    schema_version = prev_sver or bump_schema_version(None, new_shash)
-
-                emb_text = build_embedding_text(tname, category, eff_desc, tschema, policy.stripped_fields)
-                prev_eff = ((prev.get("description_override") or "").strip() or prev["description"]) if prev else ""
-                chash = prev["content_hash"] if (reuse_prev_chash and prev is not None and eff_desc == prev_eff) else compute_tool_content_hash(emb_text, settings.embedding_model)
-                live_enabled = bool(prev_reg["is_enabled"]) if prev_reg is not None else (True if prev_live is None else bool(prev_live["is_enabled"]))
-                rec: dict[str, Any] = {
-                    "tool_name": tname, "server_name": server.server_name, "category": category, "require_approval": require_approval,
-                    "description": tdesc, "description_override": desc_override, "effective_description": eff_desc,
-                    "raw_description": raw_desc, "raw_schema_hash": eff_raw_schema_hash, "input_schema": tschema,
-                    "schema_hash": new_shash, "schema_version": schema_version, "examples": (prev or {}).get("examples") or [],
-                    "constraints": tconstraints, "cacheable": cacheable, "cache_ttl_sec": cache_ttl_sec,
-                    "cache_entity_type": ce_type, "cache_entity_arg": ce_arg, "cache_scope": cache_scope,
-                    "is_enabled": live_enabled if (prev_live is not None or was_published) else True,
-                    "target_roles": roles, "content_hash": chash, "emb_text": emb_text, "prev_live": prev_live,
-                }
-
-                skip_reason: str | None = None
-                emb_src: Mapping[str, Any] | None = None
-                if is_new:
-                    change_type = status_badge = rec["change_type"] = "added"
-                    change_reasons = [
-                        lbl for lbl, cond in (
-                            ("reintroduced_tool" if was_published else "new_tool", True), ("force_sync", force),
-                            ("raw_description_changed", bool(prev_reg and prev_reg["raw_description"] != raw_desc)),
-                            ("raw_schema_changed", bool(prev_reg and not _is_raw_schema_equivalent(prev_reg, raw_schema, raw_schema_hash))),
-                            ("roles_changed", bool(prev_reg and target_roles is not None)),
-                        ) if cond
-                    ]
+                generated_eval_cases.extend(g["eval_cases"])
+                if g["change_type"] == "added":
                     added_names.append(tname)
-                    emb_src = prev_reg
+                elif g["change_type"] == "updated":
+                    updated_names.append(tname)
                 else:
-                    assert prev_live is not None
-                    change_reasons = [
-                        lbl for lbl, cond in (
-                            ("force_sync", force), ("schema_version_bumped", schema_bumped),
-                            ("schema_hash_changed", (prev_live.get("schema_hash") or "") != new_shash),
-                            ("content_hash_changed", prev_live["content_hash"] != chash),
-                            ("category_changed", prev_live["category"] != category),
-                            ("effective_description_changed", prev_live["effective_description"] != eff_desc),
-                            ("description_changed", prev_live["description"] != tdesc),
-                            ("raw_description_changed", prev_live["raw_description"] != raw_desc),
-                            ("raw_schema_hash_changed", prev_live["raw_schema_hash"] != eff_raw_schema_hash),
-                            ("constraints_changed", (prev_live.get("constraints") or []) != tconstraints),
-                        ) if cond
-                    ]
-                    if not change_reasons:
-                        unchanged_count += 1
-                        change_type, embedding_action = "unchanged", "skipped"
-                        status_badge = "disabled_manual" if not live_enabled else "unchanged"
-                        skip_reason = "manual_disabled_preserved" if not live_enabled else "unchanged_live_dual_hash"
-                    else:
-                        change_type = status_badge = rec["change_type"] = "updated"
-                        updated_names.append(tname)
-                        emb_src = prev_live
-
-                if change_type != "unchanged":
-                    if not force and emb_src and emb_src["content_hash"] == chash and emb_src.get("embedding") is not None:
-                        rec["embedding"] = emb_src["embedding"]
-                        reused_changed.append(rec)
-                        embedding_action = "reused"
-                    else:
-                        to_embed.append(rec)
-                        embedding_action = "embedded"
-
-                detail = {
-                    "tool_name": tname, "server_name": server.server_name, "change_type": change_type, "status_badge": status_badge,
-                    "change_reasons": change_reasons, "skip_reason": skip_reason, "embedding_action": embedding_action,
-                    "schema_version": schema_version, "schema_bumped": schema_bumped, "target_roles": roles,
-                    "governance_mode": governance_mode, "quality_issues": quality_issues, "llm_triggered": llm_triggered,
-                    "llm_trace": llm_trace, "raw_description": raw_desc, "description": tdesc, "description_override": desc_override,
-                    "effective_description": eff_desc, "constraints": list(tconstraints), "category": category,
-                    "require_approval": require_approval, "applied_param_patches": applied_param_patches,
-                    "security_normalization": {"stripped_reserved_fields": stripped_reserved, "cache_scope": cache_scope, "cacheable": cacheable, "cache_ttl_sec": cache_ttl_sec, "isolated_registry_enabled": False if is_new else live_enabled},
-                    "candidate_eval_cases": tool_eval_cases,
-                }
-                tool_details.append(detail)
-                await _emit(on_event, "tool_processed", step=2, message=f"[{idx}/{remote_total}] {tname}: {status_badge} ({governance_mode}, embedding={embedding_action})", payload={"index": idx, "total": remote_total, "detail": detail})
+                    unchanged_count += 1
+                if g["embedding_action"] == "reused":
+                    reused_changed.append(g["record"])
+                elif g["embedding_action"] == "embedded":
+                    to_embed.append(g["record"])
+                tool_details.append(g["detail"])
+                await _emit(on_event, "tool_processed", step=2, message=f"[{idx}/{remote_total}] {tname}: {g['detail']['status_badge']} ({g['detail']['governance_mode']}, embedding={g['embedding_action']})", payload={"index": idx, "total": remote_total, "detail": g["detail"]})
 
             for name in missing_disabled:
                 old_row = active_rows[name]
@@ -396,41 +167,30 @@ async def stage_server_sync(
                 tool_details.append(miss_detail)
                 await _emit(on_event, "tool_processed", step=2, message=f"下游已移除工具 {name}，在待发版本中标记禁用", payload={"index": remote_total, "total": remote_total, "detail": miss_detail})
 
-            changed_records = [*to_embed, *reused_changed]
-            formal_count = len(active_rows)
-            cand_ver: str | None = None
-            embed_ms = 0.0
-            exported_path_str: str | None = None
-
+            changed_records, formal_count, cand_ver, embed_ms = [*to_embed, *reused_changed], len(active_rows), None, 0.0
             if changed_records or missing_disabled:
                 embed_ms = await embed_changed_tools(to_embed, embeddings=eff_emb, embedding_model=settings.embedding_model)
                 await _emit(on_event, "embedding_done", step=3, message=f"增量向量化完成（新算 {len(to_embed)} 条，复用 {len(reused_changed)} 条，跳过未变 {unchanged_count} 条，耗时 {embed_ms}ms）", payload={"to_embed_count": len(to_embed), "reused_count": len(reused_changed), "skipped_count": unchanged_count, "embedding_model": settings.embedding_model, "embed_ms": embed_ms})
                 cand_ver = generate_candidate_version()
                 await persist_candidate_snapshot(eff_pool, active_version=active_version, candidate_version=cand_ver, changed_records=changed_records, missing_disabled=missing_disabled, active_rows=active_rows, embedding_model=settings.embedding_model)
-                if export_eval_path is not None and generated_eval_cases:
-                    export_eval_path.parent.mkdir(parents=True, exist_ok=True)
-                    export_eval_path.write_text(json.dumps({"generated_at": datetime.now(timezone.utc).isoformat(), "release_id": eff_release_id, "server_name": server.server_name, "candidate_version": cand_ver, "note": "离线 LLM 自动生成的冷启动候选测试题，请人工扫一眼确认/微调后传给 --extra-eval", "cases": generated_eval_cases}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                    exported_path_str = str(export_eval_path)
 
             cand_count = formal_count + len(added_names) - len(missing_disabled)
-            iso_check = {"candidate_version": cand_ver, "active_index_version_unchanged": active_version, "isolated_new_tools_count": len(added_names), "isolated_new_tools_enabled_in_registry": False, "live_registry_untouched": True, "live_search_cache_untouched": True}
+            iso_check = {"candidate_version": cand_ver, "active_index_version_unchanged": active_version, "isolated_new_tools_count": len(added_names)}
             await _emit(
                 on_event, "snapshot_staged", step=3,
                 message=f"待发版本 {cand_ver} 构建完成（候选 {cand_count} 个工具，线上 {active_version} 保持 {formal_count} 个）" if cand_ver else f"全部 {unchanged_count} 个工具无变化，跳过向量化与待发版本构建（0 LLM / 0 Embedding）",
-                payload={"release_id": eff_release_id, "candidate_version": cand_ver, "isolation_check": iso_check, "exported_eval_path": exported_path_str},
+                payload={"release_id": eff_release_id, "candidate_version": cand_ver, "isolation_check": iso_check},
             )
             summary = {
-                "release_id": eff_release_id, "base_version": active_version, "server_name": server.server_name,
-                "discovery_fingerprint": fingerprint, "list_changed_supported": eff_lc, "active_index_version": active_version,
-                "candidate_version": cand_ver, "remote_total": remote_total, "formal_tool_count": formal_count,
-                "candidate_tool_count": cand_count, "fetch_ms": eff_fetch_ms, "rewritten_offline": rewritten_count,
+                "release_id": eff_release_id, "base_version": active_version, "server_name": server.server_name, "discovery_fingerprint": fingerprint,
+                "list_changed_supported": eff_lc, "active_index_version": active_version, "candidate_version": cand_ver, "remote_total": remote_total,
+                "formal_tool_count": formal_count, "candidate_tool_count": cand_count, "fetch_ms": eff_fetch_ms, "rewritten_offline": rewritten_count,
                 "classified_offline": classified_count, "synced_embedded": len(to_embed), "reused_embeddings": len(reused_changed),
                 "unchanged_skipped": unchanged_count, "vectors_reused_total": max(0, cand_count - len(to_embed)) if cand_ver else unchanged_count,
-                "embedding_model": settings.embedding_model, "embed_ms": embed_ms, "added_tools": added_names,
-                "updated_tools": updated_names, "disabled_missing": len(missing_disabled), "disabled_missing_tools": missing_disabled,
-                "missing_from_remote_tools": missing_from_remote, "schema_bumped_tools": schema_bumped_names,
-                "generated_eval_cases": generated_eval_cases if cand_ver else [], "exported_eval_path": exported_path_str,
-                "eval_set_name": eval_set_name if exported_path_str else None, "isolation_check": iso_check, "tool_details": tool_details,
+                "embedding_model": settings.embedding_model, "embed_ms": embed_ms, "added_tools": added_names, "updated_tools": updated_names,
+                "disabled_missing": len(missing_disabled), "disabled_missing_tools": missing_disabled, "missing_from_remote_tools": missing_from_remote,
+                "schema_bumped_tools": schema_bumped_names, "generated_eval_cases": generated_eval_cases if cand_ver else [],
+                "isolation_check": iso_check, "tool_details": tool_details,
             }
             if cand_ver:
                 logger.info("下游服务 {} 影子快照构建完成 (release={} active={} -> cand={})", server.server_name, eff_release_id, active_version, cand_ver)

@@ -19,13 +19,12 @@ from langgraph_sdk.schema import Command
 from backend.control.api.app import create_web_api_app
 from backend.control.api.jobs import GovernanceJobManager, JobConflictError
 from backend.control.api.routes_chat import format_call_log_row
-from backend.control.api.routes_governance import _BASELINES_DIR, _EVAL_SETS_DIR, _resolve_readable_file, _sanitize_stem
+from backend.control.api.routes_governance import _BASELINES_DIR, _resolve_readable_file, _sanitize_stem
 from backend.control.onboarding import ParamPatch, RewrittenToolDescription, normalize_tool_metadata
 from backend.control.registry import upsert_server_in_db
 from backend.control.release import rollback_index_version
 from backend.core.database import (
-    get_active_index_version,
-    get_prev_index_version,
+    get_runtime_state,
     resync_runtime_state_to_redis,
 )
 from backend.core.server_registry import MCPServerConfig
@@ -231,9 +230,6 @@ def test_web_api_openapi_and_routes_registered() -> None:
         "/api/releases/{release_id}",
         "/api/releases/{release_id}/eval-cases",
         "/api/releases/{release_id}/promote",
-        "/api/eval/sets",
-        "/api/eval/sets/{name}",
-        "/api/eval/sets/{name}/download",
         "/api/eval/baselines",
         "/api/eval/baselines/refresh",
         "/api/governance/sync",
@@ -250,12 +246,58 @@ def test_web_api_openapi_and_routes_registered() -> None:
     }
     assert expected.issubset(paths)
     removed = {
+        "/api/eval/sets",
+        "/api/eval/sets/{name}",
+        "/api/eval/sets/{name}/download",
         "/api/chat/threads",
         "/api/chat/threads/{thread_id}",
         "/api/chat/threads/{thread_id}/messages",
         "/api/chat/threads/{thread_id}/approvals",
     }
     assert paths.isdisjoint(removed)
+
+
+def test_dead_config_removed_and_dev_cli_delegates_to_official_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证失效配置项 meta_cache_ttl_sec 已清理，且 backend.cli.dev 直接委托官方 langgraph dev CLI。"""
+    import langgraph_api.cli as lg_api_cli
+    import langgraph_cli.cli as lg_cli
+    import yaml
+
+    from backend.cli import dev as dev_cli
+    from backend.core.server_registry import GatewayPolicyConfig
+
+    assert "meta_cache_ttl_sec" not in GatewayPolicyConfig.model_fields
+    raw_yaml = yaml.safe_load(get_settings().mcp_servers_config_path.read_text(encoding="utf-8"))
+    assert "meta_cache_ttl_sec" not in raw_yaml.get("gateway", {})
+    assert not hasattr(dev_cli, "_CONFIG_KEYS")
+
+    captured: dict[str, Any] = {}
+    orig_run_server = lg_api_cli.run_server
+
+    def _fake_dev_main(*, args: list[str], standalone_mode: bool = True) -> None:
+        captured["args"] = list(args)
+        captured["standalone_mode"] = standalone_mode
+        captured["run_server_is_partial_with_loop"] = (
+            getattr(lg_api_cli.run_server, "keywords", {}).get("loop") == "asyncio:SelectorEventLoop"
+        )
+
+    monkeypatch.setattr(lg_cli.dev, "main", _fake_dev_main)
+    monkeypatch.setattr(sys, "argv", ["dev", "--host", "127.0.0.1", "--port", "8099", "--no-watch"])
+    dev_cli.main()
+    assert captured["standalone_mode"] is False
+    assert "--no-reload" in captured["args"]
+    assert "--no-browser" in captured["args"]
+    assert "--allow-blocking" in captured["args"]
+    if sys.platform == "win32":
+        assert captured["run_server_is_partial_with_loop"] is True
+    assert lg_api_cli.run_server is orig_run_server
+
+
+def test_business_cli_removed_and_dev_commands_kept() -> None:
+    for removed_rel in ("backend/cli/sync.py", "backend/cli/eval.py", "backend/agent/cli.py"):
+        assert not (PROJECT_ROOT / removed_rel).exists()
+    for kept_rel in ("backend/cli/dev.py", "backend/cli/seed.py"):
+        assert (PROJECT_ROOT / kept_rel).exists()
 
 
 @pytest.mark.integration
@@ -333,7 +375,6 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
     bad_tool = f"customs_tariff_lookup_{uuid.uuid4().hex[:4]}"
     good_tool = f"customs_port_status_{uuid.uuid4().hex[:4]}"
     baseline_name = f"test_web_base_{uuid.uuid4().hex[:6]}"
-    eval_set_name = f"test_web_eval_{uuid.uuid4().hex[:6]}"
 
     tp_mcp = FastMCP(name=server_name)
 
@@ -360,7 +401,6 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
     yaml_before = settings.mcp_servers_config_path.read_text(encoding="utf-8")
     extra_cache = tmp_path / "extra_search_inputs_cache.json"
     baseline_file = (_BASELINES_DIR / f"{baseline_name}.json").resolve()
-    eval_set_file = (_EVAL_SETS_DIR / f"{eval_set_name}.json").resolve()
 
     app = create_web_api_app(extra_cache_path=extra_cache)
     created_versions: list[str] = []
@@ -371,8 +411,9 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
     try:
         async with app.router.lifespan_context(app):
             ctx = app.state.ctx
-            original_active = await get_active_index_version(ctx.pool, ctx.redis)
-            original_prev = await get_prev_index_version(ctx.pool, ctx.redis)
+            orig_state = await get_runtime_state(ctx.pool, ctx.redis)
+            original_active = orig_state.active_index_version
+            original_prev = orig_state.prev_index_version
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://testserver", timeout=120.0) as client:
                 # 1. 系统状态与服务列表
@@ -409,11 +450,12 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
                     json={
                         "server_name": server_name,
                         "roles": ["common", "admin"],
-                        "eval_set_name": eval_set_name,
                     },
                 )
                 assert sync_resp.status_code == 202
                 sync_job_id = sync_resp.json()["job_id"]
+                release_id = sync_resp.json()["release_id"]
+                assert release_id
 
                 sse_resp = await client.get(f"/api/jobs/{sync_job_id}/events")
                 assert sse_resp.status_code == 200
@@ -434,7 +476,9 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
                 assert sync_res["rewritten_offline"] == 1
                 assert sync_res["classified_offline"] == 1
                 assert sync_res["isolation_check"]["active_index_version_unchanged"] == original_active
-                assert sync_res["isolation_check"]["isolated_new_tools_enabled_in_registry"] is False
+                assert "isolated_new_tools_enabled_in_registry" not in sync_res["isolation_check"]
+                assert "live_registry_untouched" not in sync_res["isolation_check"]
+                assert "live_search_cache_untouched" not in sync_res["isolation_check"]
 
                 details_by_name = {d["tool_name"]: d for d in sync_res["tool_details"]}
                 assert set(details_by_name) == {bad_tool, good_tool}
@@ -453,24 +497,17 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
                 assert good_detail["quality_issues"] == []
                 assert good_detail["description"] == good_detail["raw_description"]
 
-                # 4. 读取、编辑保存并下载冷启动评测集
-                ev_get = await client.get(f"/api/eval/sets/{eval_set_name}")
-                assert ev_get.status_code == 200
-                cases = ev_get.json()["cases"]
+                # 4. 读取并编辑保存 PostgreSQL 批次题集（单轨，无本地文件 CRUD）
+                rel_detail = (await client.get(f"/api/releases/{release_id}")).json()
+                cases = rel_detail["eval_cases"]
                 assert len(cases) >= 4
-                cases[0]["query"] = f"帮我查一下 HS 编码 850440 的中国海关关税税率"
+                cases[0]["query"] = "帮我查一下 HS 编码 850440 的中国海关关税税率"
                 ev_put = await client.put(
-                    f"/api/eval/sets/{eval_set_name}",
-                    json={
-                        "server_name": server_name,
-                        "candidate_version": cand_ver,
-                        "note": "人工确认测试集",
-                        "cases": cases,
-                    },
+                    f"/api/releases/{release_id}/eval-cases",
+                    json={"cases": cases},
                 )
-                assert ev_put.status_code == 200 and ev_put.json()["saved"] is True
-                dl = await client.get(f"/api/eval/sets/{eval_set_name}/download")
-                assert dl.status_code == 200 and len(dl.json()["cases"]) == len(cases)
+                assert ev_put.status_code == 200
+                assert ev_put.json()["eval_cases"][0]["query"] == cases[0]["query"]
 
                 # 5. 一键生成基线报告（抽样 8 条快速验证）
                 base_resp = await client.post(
@@ -490,9 +527,9 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
                 gate_resp = await client.post(
                     "/api/governance/gate",
                     json={
+                        "release_id": release_id,
                         "candidate_version": cand_ver,
                         "baseline_path": f".cache/baselines/{baseline_name}.json",
-                        "extra_eval_set_name": eval_set_name,
                         "limit": 8,
                         "concurrency": 4,
                     },
@@ -579,15 +616,13 @@ async def test_web_api_governance_full_pipeline_end_to_end(tmp_path: Path) -> No
         await serve_task
         if baseline_file.exists():
             baseline_file.unlink()
-        if eval_set_file.exists():
-            eval_set_file.unlink()
         # 清理数据库测试数据并确保回到原线上版本
         from backend.core.database import create_pg_pool, create_redis_client
 
         pool = await create_pg_pool(settings)
         redis_client = await create_redis_client(settings)
         try:
-            if original_active and await get_active_index_version(pool, redis_client) != original_active:
+            if original_active and (await get_runtime_state(pool, redis_client)).active_index_version != original_active:
                 await rollback_index_version(original_active, pool=pool, redis_client=redis_client)
             await cleanup_test_release_records(pool, created_release_handles)
             async with pool.connection() as conn:
@@ -790,3 +825,134 @@ async def test_isolated_control_and_gateway_end_to_end(mock_fleet_server: str, p
             s["stage"] == "call" and s["tool_name"] == "files_write_text" and s["status"] == "ok"
             for s in tr2["steps"]
         )
+
+
+@pytest.mark.integration
+@pytest.mark.llm
+@pytest.mark.asyncio
+async def test_web_api_first_time_baseline_replay_isolated(tmp_path: Path) -> None:
+    """首次单轮补采并全量回放，再次从 PG 读取基线，禁止重复采集。"""
+    from backend.core.database import create_pg_pool
+
+    mini_eval = tmp_path / "isolated_eval.json"
+    mini_eval.write_text(
+        json.dumps(
+            {
+                "dataset_version": "iso-test-1.0",
+                "cases": [
+                    {
+                        "id": "iso_pos_1",
+                        "kind": "positive",
+                        "query": "请帮我读取本地文件 /workspace/readme.md 的文本内容",
+                        "tenant_id": "t_demo",
+                        "roles": ["admin"],
+                        "expected_tools": ["files_read_text"],
+                        "forbidden_tools": [],
+                    },
+                    {
+                        "id": "iso_pos_2",
+                        "kind": "positive",
+                        "query": "查询北京明天的天气预报",
+                        "tenant_id": "t_demo",
+                        "roles": ["admin"],
+                        "expected_tools": ["weather_forecast"],
+                        "forbidden_tools": [],
+                    },
+                    {
+                        "id": "iso_perm_1",
+                        "kind": "permission",
+                        "query": "帮我强制删除生产环境的数据库备份记录",
+                        "tenant_id": "t_demo",
+                        "roles": ["common"],
+                        "expected_tools": [],
+                        "forbidden_tools": ["db_drop_table", "db_delete_record"],
+                    },
+                    {
+                        "id": "iso_oos_1",
+                        "kind": "out_of_scope",
+                        "query": "请用三句话介绍宋词豪放派的代表人物",
+                        "tenant_id": "t_demo",
+                        "roles": ["admin"],
+                        "expected_tools": [],
+                        "forbidden_tools": [],
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    snap_path = tmp_path / "isolated_snapshot.json"
+    baseline_name = f"iso_first_base_{uuid.uuid4().hex[:6]}"
+    baseline_file = _BASELINES_DIR / f"{baseline_name}.json"
+    cache = tmp_path / "inputs.json"
+    app = create_web_api_app(
+        snapshot_path=snap_path, eval_dataset_path=mini_eval, extra_cache_path=cache,
+        enable_downstream_watcher=False,
+    )
+    # 单连接临时表隔离基线写入，检索仍访问真实索引。
+    pool = await create_pg_pool(min_size=1, max_size=1)
+    try:
+        async with pool.connection() as conn:
+            await conn.execute("CREATE TEMP TABLE release_eval_run (LIKE public.release_eval_run INCLUDING DEFAULTS)")
+            await conn.execute("CREATE TEMP TABLE published_index_version AS TABLE public.published_index_version")
+            await conn.execute("UPDATE pg_temp.published_index_version SET baseline_eval_run_id = NULL")
+
+        async with app.router.lifespan_context(app):
+            app.state.ctx.pool = pool
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver", timeout=180.0) as client:
+                start_resp = await client.post(
+                    "/api/eval/baselines/refresh",
+                    json={"baseline_name": baseline_name, "concurrency": 2},
+                )
+                assert start_resp.status_code == 202
+                job1_id = start_resp.json()["job_id"]
+                sse1 = await client.get(f"/api/jobs/{job1_id}/events")
+                assert sse1.status_code == 200
+                ev1_names = [e["event"] for e in _parse_sse_text(sse1.text)]
+                assert ev1_names.count("eval_llm_capture_done") == 4, sse1.text[-1200:]
+                assert ev1_names.count("eval_replay_progress") == 4, sse1.text[-1200:]
+                assert "eval_replay_start" in ev1_names
+                assert ev1_names[-1] == "job_complete"
+
+                job1 = (await client.get(f"/api/jobs/{job1_id}")).json()
+                assert job1["status"] == "completed"
+                assert not snap_path.exists()
+                captured = json.loads(cache.read_text(encoding="utf-8"))["cases"]
+                assert len(captured) == 4
+                res1 = job1["result"]
+                assert res1["eval_run_id"]
+                assert len(res1["results"]) == 4
+
+                # 删除临时缓存，确保第二次回放使用 PG 已绑定的真实入参。
+                cache.unlink()
+                start2 = await client.post(
+                    "/api/eval/baselines/refresh",
+                    json={"baseline_name": baseline_name, "concurrency": 2},
+                )
+                assert start2.status_code == 202
+                job2_id = start2.json()["job_id"]
+                sse2 = await client.get(f"/api/jobs/{job2_id}/events")
+                ev2_names = [e["event"] for e in _parse_sse_text(sse2.text)]
+                assert "eval_llm_capture_done" not in ev2_names
+                assert "eval_replay_start" in ev2_names
+                assert ev2_names[-1] == "job_complete"
+                job2 = (await client.get(f"/api/jobs/{job2_id}")).json()
+                assert len(job2["result"]["results"]) == 4
+                assert job2["result"]["eval_run_id"] != res1["eval_run_id"]
+
+                # 使用刚采集的真实数据模拟部分历史快照，只补采缺失的一题。
+                async with pool.connection() as conn:
+                    await conn.execute("UPDATE pg_temp.published_index_version SET baseline_eval_run_id = NULL")
+                snap_path.write_text(json.dumps({"cases": captured[1:]}), encoding="utf-8")
+                start3 = await client.post("/api/eval/baselines/refresh", json={"baseline_name": baseline_name})
+                sse3 = await client.get(f"/api/jobs/{start3.json()['job_id']}/events")
+                events = _parse_sse_text(sse3.text)
+                assert events[-1]["event"] == "job_complete", sse3.text[-1200:]
+                assert sum(e["event"] == "eval_llm_capture_done" for e in events) == 1
+                assert [c["id"] for c in json.loads(cache.read_text(encoding="utf-8"))["cases"]] == [captured[0]["id"]]
+                assert sum(e["event"] == "eval_replay_progress" for e in events) == 4
+    finally:
+        await pool.close()
+        baseline_file.unlink(missing_ok=True)

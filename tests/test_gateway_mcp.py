@@ -15,8 +15,7 @@ from psycopg.rows import dict_row
 
 from backend.agent.graph import create_gateway_adapter
 from backend.core.database import (
-    bump_perm_version,
-    bump_registry_version,
+    bump_runtime_version,
     create_pg_pool,
     create_redis_client,
 )
@@ -225,7 +224,7 @@ async def test_hybrid_rerank_category_robustness_and_redis_cache_invalidation(ga
     pool = await create_pg_pool()
     redis_client = await create_redis_client()
     try:
-        await bump_registry_version(pool, redis_client)
+        await bump_runtime_version(pool, redis_client, bump_registry=True)
     finally:
         await redis_client.aclose()
         await pool.close()
@@ -331,7 +330,7 @@ async def test_tool_toggle_and_downstream_error_are_visible(gateway_server):
         await conn.execute("UPDATE tool_registry SET is_enabled = FALSE WHERE tool_name = 'files_write_text'")
         await conn.commit()
     try:
-        await bump_registry_version(pool, redis_client)
+        await bump_runtime_version(pool, redis_client, bump_registry=True)
         async with _make_gateway_client(gateway_server) as client:
             result = (
                 await client.call_tool(
@@ -344,7 +343,7 @@ async def test_tool_toggle_and_downstream_error_are_visible(gateway_server):
         async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
             await conn.execute("UPDATE tool_registry SET is_enabled = TRUE WHERE tool_name = 'files_write_text'")
             await conn.commit()
-        await bump_registry_version(pool, redis_client)
+        await bump_runtime_version(pool, redis_client, bump_registry=True)
         await redis_client.aclose()
         await pool.close()
 
@@ -559,7 +558,7 @@ async def test_three_profiles_policy_table_and_hot_update(gateway_server: str) -
     pool = await create_pg_pool(settings)
     redis_client = await create_redis_client(settings)
     try:
-        await bump_perm_version(pool, redis_client)
+        await bump_runtime_version(pool, redis_client, bump_perm=True)
         async with _make_gateway_client(gateway_server, profile="common") as client:
             res = (
                 await client.call_tool(
@@ -574,6 +573,6 @@ async def test_three_profiles_policy_table_and_hot_update(gateway_server: str) -
                 "DELETE FROM policy WHERE subject_type = 'user' AND subject_id = 'u_common' AND tool_name = 'database_query_readonly';"
             )
             await conn.commit()
-        await bump_perm_version(pool, redis_client)
+        await bump_runtime_version(pool, redis_client, bump_perm=True)
         await redis_client.aclose()
         await pool.close()

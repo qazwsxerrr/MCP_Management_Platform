@@ -2,24 +2,21 @@
 
 from __future__ import annotations
 
-import json
 import re
 import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from backend.control.api.jobs import EventEmitFn, GovernanceJob, JobConflictError
 from backend.control.api.routes_chat import format_call_log_row
 from backend.control.api.schemas import (
     BaselineRefreshRequest,
-    EvalSetSaveRequest,
     GateRequest,
     OverrideRequest,
     PromoteRequest,
@@ -30,7 +27,10 @@ from backend.control.api.schemas import (
     SyncRequest,
     ToggleToolRequest,
 )
-from backend.control.evaluation.retrieval import run_formal_baseline_eval, run_release_gate
+from backend.control.evaluation.gate import (
+    run_formal_baseline_eval,
+    run_release_gate,
+)
 from backend.control.registry import (
     delete_server_in_db,
     set_tool_require_approval,
@@ -60,7 +60,6 @@ router = APIRouter(prefix="/api", tags=["governance"])
 _SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")
 _CACHE_DIR = (PROJECT_ROOT / ".cache").resolve()
 _DATA_DIR = MOCK_FIXTURES_DIR.resolve()
-_EVAL_SETS_DIR = (_CACHE_DIR / "eval_sets").resolve()
 _BASELINES_DIR = (_CACHE_DIR / "baselines").resolve()
 
 
@@ -95,14 +94,6 @@ def _resolve_readable_file(raw_path: str) -> Path:
     if not resolved.exists() or not resolved.is_file():
         raise FileNotFoundError(f"文件不存在: {raw_path}")
     return resolved
-
-
-def _resolve_eval_set_file(name: str, *, must_exist: bool = True) -> tuple[str, Path]:
-    stem = _sanitize_stem(name, field_label="eval_set_name")
-    path = (_EVAL_SETS_DIR / f"{stem}.json").resolve()
-    if must_exist and not path.exists():
-        raise FileNotFoundError(f"未找到评测集: {name}")
-    return stem, path
 
 
 def _to_rel_display(path: Path) -> str:
@@ -592,89 +583,16 @@ async def promote_release_endpoint(
     return res
 
 
-# -------------------- 候选评测集与基线管理 --------------------
-
-
-@router.get("/eval/sets")
-async def list_eval_sets() -> dict[str, Any]:
-    files = sorted(_EVAL_SETS_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True) if _EVAL_SETS_DIR.exists() else []
-    sets: list[dict[str, Any]] = []
-    for path in files:
-        try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        cases = doc.get("cases") if isinstance(doc, dict) else (doc if isinstance(doc, list) else [])
-        if not isinstance(cases, list):
-            continue
-        sets.append({
-            "name": path.stem,
-            "path": _to_rel_display(path),
-            "server_name": doc.get("server_name") if isinstance(doc, dict) else None,
-            "candidate_version": doc.get("candidate_version") if isinstance(doc, dict) else None,
-            "case_count": len(cases),
-            "updated_at": datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).isoformat(),
-        })
-    return {"count": len(sets), "sets": sets}
-
-
-@router.get("/eval/sets/{name}")
-async def get_eval_set(name: str) -> dict[str, Any]:
-    stem, path = _resolve_eval_set_file(name, must_exist=True)
-    doc = json.loads(path.read_text(encoding="utf-8"))
-    if isinstance(doc, list):
-        return {"name": stem, "path": _to_rel_display(path), "server_name": None, "candidate_version": None, "note": "", "cases": doc}
-    return {
-        "name": stem,
-        "path": _to_rel_display(path),
-        "server_name": doc.get("server_name"),
-        "candidate_version": doc.get("candidate_version"),
-        "note": doc.get("note") or "",
-        "generated_at": doc.get("generated_at"),
-        "cases": doc.get("cases") or [],
-    }
-
-
-@router.put("/eval/sets/{name}")
-async def save_eval_set(name: str, req: EvalSetSaveRequest) -> dict[str, Any]:
-    stem, path = _resolve_eval_set_file(name, must_exist=False)
-    _EVAL_SETS_DIR.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-        "server_name": req.server_name,
-        "candidate_version": req.candidate_version,
-        "note": req.note or "人工确认后的冷启动评测集（可直接传给 --extra-eval）",
-        "cases": [c.model_dump(mode="json") for c in req.cases],
-    }
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return {
-        "name": stem,
-        "path": _to_rel_display(path),
-        "case_count": len(req.cases),
-        "saved": True,
-    }
-
-
-@router.get("/eval/sets/{name}/download")
-async def download_eval_set(name: str) -> FileResponse:
-    stem, path = _resolve_eval_set_file(name, must_exist=True)
-    return FileResponse(path=path, media_type="application/json", filename=f"{stem}.json")
-
-
-@router.delete("/eval/sets/{name}")
-async def delete_eval_set(name: str) -> dict[str, Any]:
-    stem, path = _resolve_eval_set_file(name, must_exist=True)
-    path.unlink()
-    return {"name": stem, "deleted": True}
+# -------------------- 正式基线管理 --------------------
 
 
 @router.get("/eval/baselines")
 async def list_baselines(request: Request) -> dict[str, Any]:
     ctx = _get_state(request)
-    active_ver = (await read_runtime_state_from_pg(ctx.pool)).active_index_version
+    state = await read_runtime_state_from_pg(ctx.pool)
     baselines = await list_formal_baselines(ctx.pool)
     return {
-        "active_index_version": active_ver,
+        "active_index_version": state.active_index_version,
         "snapshot_ready": ctx.snapshot_path.exists(),
         "count": len(baselines),
         "baselines": baselines,
@@ -685,6 +603,7 @@ async def list_baselines(request: Request) -> dict[str, Any]:
 async def refresh_baseline(req: BaselineRefreshRequest, request: Request) -> dict[str, Any]:
     ctx = _get_state(request)
     stem = _sanitize_stem(req.baseline_name, field_label="baseline_name")
+
     target_path = (_BASELINES_DIR / f"{stem}.json").resolve()
     _BASELINES_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -692,8 +611,10 @@ async def refresh_baseline(req: BaselineRefreshRequest, request: Request) -> dic
         if req.limit is None:
             report = await run_formal_baseline_eval(
                 snapshot_path=ctx.snapshot_path,
+                eval_path=ctx.eval_dataset_path,
                 save_baseline_path=target_path,
                 concurrency=req.concurrency,
+                extra_cache_path=ctx.extra_cache_path,
                 on_event=emit,
                 pool=ctx.pool,
             )
@@ -741,21 +662,12 @@ async def start_sync_job(req: SyncRequest, request: Request) -> dict[str, Any]:
     )
     release_id = str(batch["release_id"])
 
-    eval_stem = (
-        _sanitize_stem(req.eval_set_name, field_label="eval_set_name")
-        if req.eval_set_name and req.eval_set_name.strip()
-        else f"candidate_{srv_name}_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
-    )
-    export_path = (_EVAL_SETS_DIR / f"{eval_stem}.json").resolve()
-
     async def _runner(emit: EventEmitFn) -> dict[str, Any]:
-        summary = await stage_server_sync(
+        return await stage_server_sync(
             srv_name,
             force=req.force,
             disable_missing=req.disable_missing,
             target_roles=req.roles,
-            export_eval_path=export_path,
-            eval_set_name=eval_stem,
             release_id=release_id,
             sync_job_id=job_id,
             operator="web_api",
@@ -764,12 +676,6 @@ async def start_sync_job(req: SyncRequest, request: Request) -> dict[str, Any]:
             redis_client=ctx.redis,
             embeddings=ctx.embeddings,
         )
-        if summary.get("exported_eval_path"):
-            summary["exported_eval_path"] = _to_rel_display(Path(summary["exported_eval_path"]))
-            summary["eval_set_name"] = eval_stem
-        else:
-            summary["eval_set_name"] = None
-        return summary
 
     try:
         job = ctx.jobs.start_job(
@@ -792,11 +698,6 @@ async def start_sync_job(req: SyncRequest, request: Request) -> dict[str, Any]:
 async def start_gate_job(req: GateRequest, request: Request) -> dict[str, Any]:
     ctx = _get_state(request)
     baseline_file = _resolve_readable_file(req.baseline_path) if req.baseline_path and req.baseline_path.strip() else None
-    extra_file: Path | None = None
-    if req.extra_eval_set_name and req.extra_eval_set_name.strip():
-        _, extra_file = _resolve_eval_set_file(req.extra_eval_set_name, must_exist=True)
-    elif req.extra_eval_path and req.extra_eval_path.strip():
-        extra_file = _resolve_readable_file(req.extra_eval_path)
 
     resolved_release_id = req.release_id.strip() if req.release_id and req.release_id.strip() else None
     resolved_cand = req.candidate_version.strip() if req.candidate_version and req.candidate_version.strip() else None
@@ -815,7 +716,6 @@ async def start_gate_job(req: GateRequest, request: Request) -> dict[str, Any]:
             index_version=resolved_cand,
             release_id=resolved_release_id,
             baseline_path=baseline_file,
-            extra_eval_path=extra_file,
             snapshot_path=ctx.snapshot_path,
             extra_cache_path=ctx.extra_cache_path,
             limit=req.limit,

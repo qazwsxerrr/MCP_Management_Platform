@@ -11,7 +11,6 @@ gateway:
   category_match_bonus: 0.25
   enable_mmr: true
   mmr_lambda: 0.85
-  meta_cache_ttl_sec: 60
   search_cache_ttl_sec: 60
   enable_result_cache: true
   schema_desc_max_len: 80

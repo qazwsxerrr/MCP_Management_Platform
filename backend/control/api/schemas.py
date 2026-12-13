@@ -27,11 +27,10 @@ class SyncRequest(BaseModel):
     roles: list[str] | None = None
     disable_missing: bool = False
     force: bool = False
-    eval_set_name: str | None = None
 
 
 class EvalCaseItem(BaseModel):
-    """标准 --extra-eval 单条评测用例。"""
+    """标准单条评测用例。"""
 
     id: str = Field(min_length=1)
     kind: Literal["positive", "out_of_scope", "permission", "tenant"] = "positive"
@@ -43,15 +42,6 @@ class EvalCaseItem(BaseModel):
     expected_empty: bool = False
 
 
-class EvalSetSaveRequest(BaseModel):
-    """人工在线编辑确认后的冷启动评测集保存请求。"""
-
-    server_name: str | None = None
-    candidate_version: str | None = None
-    note: str = ""
-    cases: list[EvalCaseItem] = Field(default_factory=list)
-
-
 class BaselineRefreshRequest(BaseModel):
     """对当前线上生效版本生成/刷新基线评测报告请求。"""
 
@@ -61,13 +51,11 @@ class BaselineRefreshRequest(BaseModel):
 
 
 class GateRequest(BaseModel):
-    """步骤 ④：发布前评测请求。"""
+    """步骤 ④：发布前评测请求（题集统一以 PostgreSQL 批次题集为准）。"""
 
     candidate_version: str | None = None
     release_id: str | None = None
     baseline_path: str | None = None
-    extra_eval_path: str | None = None
-    extra_eval_set_name: str | None = None
     min_cases_per_new_tool: int = Field(default=2, ge=0)
     max_mrr_drop: float = Field(default=0.02, ge=0.0, le=1.0)
     limit: int | None = Field(default=None, ge=1)

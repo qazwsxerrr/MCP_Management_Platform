@@ -72,7 +72,3 @@ export function formatSnapshotLabel(s: {
   const diff = parts.length > 0 ? `（${parts.join("/")}）` : "";
   return `${s.index_version}${diff}${s.is_active ? " [线上]" : ""}`;
 }
-
-export function formatEvalSetLabel(s: { name: string; server_name?: string | null; case_count: number }): string {
-  return `${s.server_name || s.name} (${s.case_count}题)`;
-}

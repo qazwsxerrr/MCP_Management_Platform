@@ -13,17 +13,25 @@ import uvicorn
 from fastmcp import FastMCP
 from psycopg.rows import dict_row
 
-from backend.cli.sync import sync_mcp_server
+from backend.control.sync import stage_server_sync
 from backend.control.onboarding import (
     ParamPatch,
     RewrittenToolDescription,
     apply_param_patches,
     build_candidate_eval_cases,
+    build_embedding_text,
     compute_raw_schema_hash,
+    compute_schema_hash,
+    compute_tool_content_hash,
+    govern_remote_tool,
+    has_live_tool_diff,
     inspect_tool_quality,
     normalize_tool_metadata,
 )
+from backend.core.database import invoke_chat_runnable_with_fallback
+from backend.core.server_registry import GatewayPolicyConfig
 from backend.core.settings import get_settings
+from backend.gateway.retriever import get_synonyms_config
 
 
 def _free_port() -> int:
@@ -141,6 +149,106 @@ def test_normalize_tool_metadata_enforces_security_gates() -> None:
     assert cand_cases[0]["roles"] == ["admin"]
 
 
+@pytest.mark.asyncio
+async def test_unified_tool_diff_and_govern_remote_tool_consistency() -> None:
+    """验证同步预判 has_live_tool_diff 与单工具治理 govern_remote_tool 使用同一套差异判定。"""
+    from types import SimpleNamespace
+
+    policy = GatewayPolicyConfig()
+    settings = get_settings()
+    synonyms = get_synonyms_config()
+    raw_schema = {
+        "type": "object",
+        "properties": {"doc_id": {"type": "string", "description": "文档编号"}},
+        "required": ["doc_id"],
+    }
+    raw_desc = "按文档编号读取知识库正文内容，适合查看已知文档详情。"
+    raw_shash = compute_raw_schema_hash(raw_schema)
+    shash = compute_schema_hash(raw_schema, policy.stripped_fields)
+    emb_text = build_embedding_text("kb_doc_read", "knowledge", raw_desc, raw_schema, policy.stripped_fields)
+    chash = compute_tool_content_hash(emb_text, settings.embedding_model)
+    live_row = {
+        "tool_name": "kb_doc_read",
+        "server_name": "mock_fleet",
+        "category": "knowledge",
+        "require_approval": False,
+        "description": raw_desc,
+        "description_override": None,
+        "effective_description": raw_desc,
+        "raw_description": raw_desc,
+        "raw_schema_hash": raw_shash,
+        "input_schema": raw_schema,
+        "schema_hash": shash,
+        "schema_version": f"v1_{shash[:8]}",
+        "examples": [],
+        "constraints": [],
+        "cacheable": False,
+        "cache_ttl_sec": 0,
+        "cache_entity_type": None,
+        "cache_entity_arg": None,
+        "cache_scope": "private",
+        "is_enabled": True,
+        "target_roles": ["common"],
+        "content_hash": chash,
+        "embedding": [0.1, 0.2],
+    }
+    tool = SimpleNamespace(name="kb_doc_read", description=raw_desc, input_schema=raw_schema)
+
+    # 完全未变：预判为 False，govern_remote_tool 返回 unchanged 且跳过向量化
+    assert has_live_tool_diff(tool, {"kb_doc_read": live_row}, {"kb_doc_read": live_row}, policy, settings) is False
+    gov_same = await govern_remote_tool(
+        tool=tool, server_name="mock_fleet", prev_live=live_row, prev_reg=live_row,
+        policy=policy, settings=settings, synonyms=synonyms,
+    )
+    assert gov_same["change_type"] == "unchanged"
+    assert gov_same["embedding_action"] == "skipped"
+
+    # 平台覆盖描述变化：预判为 True，govern_remote_tool 返回 updated 且需重算向量
+    reg_override = {**live_row, "description_override": "按知识库文档 ID 读取完整正文与标题。"}
+    assert has_live_tool_diff(tool, {"kb_doc_read": live_row}, {"kb_doc_read": reg_override}, policy, settings) is True
+    gov_ovr = await govern_remote_tool(
+        tool=tool, server_name="mock_fleet", prev_live=live_row, prev_reg=reg_override,
+        policy=policy, settings=settings, synonyms=synonyms,
+    )
+    assert gov_ovr["change_type"] == "updated"
+    assert gov_ovr["embedding_action"] == "embedded"
+    assert "effective_description_changed" in gov_ovr["detail"]["change_reasons"]
+
+
+@pytest.mark.asyncio
+async def test_invoke_chat_runnable_with_fallback_logs_and_records_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证统一主备 LLM 构建与调用采用官方 with_listeners + with_fallbacks，并保留真实异常原因与命中模型记录。"""
+    from types import SimpleNamespace
+    from langchain_core.runnables import RunnableLambda
+    from backend.core import database as db_mod
+
+    async def _fail_primary(_msgs: Any) -> Any:
+        raise TimeoutError("primary gateway timed out")
+
+    async def _ok_fallback(_msgs: Any) -> str:
+        return "fallback_result"
+
+    fake_cfg = SimpleNamespace(llm_model="primary-m", fallback_llm_model="fallback-m")
+    monkeypatch.setattr(
+        db_mod,
+        "create_chat_llm",
+        lambda _cfg=None, *, use_fallback=False, **_kw: RunnableLambda(_ok_fallback if use_fallback else _fail_primary),
+    )
+    chain, primary_model, fallback_model, custom_llm = db_mod.build_chat_runnable_with_fallback(
+        configure=lambda m: m, settings=fake_cfg,  # type: ignore[arg-type]
+    )
+    out, meta = await invoke_chat_runnable_with_fallback(
+        chain, ["hello"], primary_model=primary_model, fallback_model=fallback_model,
+        context_label="unit-test", custom_llm=custom_llm,
+    )
+    assert out == "fallback_result"
+    assert meta["primary_model"] == "primary-m"
+    assert meta["model_used"] == "fallback-m"
+    assert meta["used_fallback"] is True
+    assert "TimeoutError" in str(meta["fallback_reason"])
+    assert meta["latency_ms"] >= 0.0
+
+
 # -------------------- 集成测试（真实 FastMCP + 真实 LLM + PG/Redis） --------------------
 
 
@@ -203,7 +311,7 @@ async def test_mcp_sync_offline_rewrite_gates_and_idempotent_resync() -> None:
             await conn.commit()
 
         # 第一次同步：劣质工具触发重写+分类，合格工具保留原描述仅由 LLM 核定 category，并顺带生成冷启动候选测试题
-        first = await sync_mcp_server(server_name)
+        first = await stage_server_sync(server_name)
         if first.get("candidate_version"):
             created_versions.append(first["candidate_version"])
         assert "source_type" not in first
@@ -252,7 +360,9 @@ async def test_mcp_sync_offline_rewrite_gates_and_idempotent_resync() -> None:
         assert good_row["cacheable"] is False
 
         # 第二次同步（原文未变）：必须零 LLM 重写/分类调用，且不覆盖已有结果
-        second = await sync_mcp_server(server_name)
+        second = await stage_server_sync(server_name)
+        if second.get("candidate_version"):
+            created_versions.append(second["candidate_version"])
         assert second["rewritten_offline"] == 0
         assert second["classified_offline"] == 0
         assert second["synced_embedded"] == 0
@@ -266,5 +376,7 @@ async def test_mcp_sync_offline_rewrite_gates_and_idempotent_resync() -> None:
                     "DELETE FROM tool_index_snapshot WHERE index_version = ANY(%s::text[]);",
                     (created_versions,),
                 )
+            await conn.execute("DELETE FROM tool_index_snapshot WHERE server_name = %s;", (server_name,))
+            await conn.execute("DELETE FROM tool_registry WHERE server_name = %s;", (server_name,))
             await conn.execute("DELETE FROM mcp_server WHERE server_name = %s", (server_name,))
             await conn.commit()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import asyncio
 from functools import partial
+import inspect
 import json
 import subprocess
 import sys
@@ -28,7 +29,7 @@ import pytest
 import redis.asyncio as aioredis
 
 from backend.control.api.jobs import GovernanceJobManager, JobConflictError
-from backend.control.evaluation.retrieval import run_release_gate
+from backend.control.evaluation.gate import run_release_gate
 from backend.control.onboarding import build_embedding_text, compute_raw_schema_hash, compute_schema_hash, compute_tool_content_hash
 from backend.control.registry import delete_tool_policy, set_tool_policy, toggle_tool_enabled
 from backend.control.release import promote_index_version, rollback_index_version
@@ -97,9 +98,17 @@ def test_control_plane_never_imports_or_mounts_gateway() -> None:
         assert "backend.gateway.app" not in imports and "create_gateway_mcp" not in src and "mount_gateway" not in src
 
 
-def test_cli_watch_forbids_auto_promote() -> None:
-    p = subprocess.run([sys.executable, "-m", "backend.cli.sync", "--server", "mock_fleet", "--watch", "--auto-promote"], cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=15, check=False)
-    assert p.returncode != 0 and "auto-promote" in (p.stderr + p.stdout)
+def test_downstream_discovery_never_auto_promotes() -> None:
+    """验证后台下游发现（watch_mcp_server / DownstreamDiscoveryManager）仅生成待治理候选，不包含自动发布路径。"""
+    src = (PROJECT_ROOT / "backend/control/sync.py").read_text(encoding="utf-8")
+    tree = ast.parse(src, filename="backend/control/sync.py")
+    imports = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {
+        n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module
+    }
+    assert "backend.control.release" not in imports
+    assert "promote_index_version" not in src
+    assert "auto_promote" not in inspect.signature(watch_mcp_server).parameters
+    assert "auto_promote" not in inspect.signature(DownstreamDiscoveryManager.__init__).parameters
 
 
 def test_resolve_transport_url_endpoint_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -326,6 +335,7 @@ async def test_downstream_official_listen_notification_and_polling_paths_indepen
         b2 = await _wait_batches(2, timeout_sec=35.0)
         assert set(b2[1]["diff_summary"]["added_tools"]) == {t1, t2}
         assert b2[1]["diff_summary"]["synced_embedded"] == 1 and b2[1]["diff_summary"]["reused_embeddings"] == 1
+        assert await read_runtime_state_from_pg(pool) == orig_state
 
         # 过期候选基线重生成（0 LLM / 0 Embedding 复用隔离行）
         async with pool.connection() as conn:

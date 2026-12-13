@@ -15,7 +15,7 @@ from pgvector import Vector
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
-from backend.control.onboarding import build_embedding_text, compute_tool_content_hash
+from backend.control.onboarding import build_embedding_text, clean_roles, compute_tool_content_hash
 from backend.control.registry import managed_control_deps
 from backend.core.database import read_runtime_state_from_pg
 from backend.core.schema import DEFAULT_SEED_INDEX_VERSION
@@ -64,8 +64,20 @@ def generate_candidate_version(prefix: str = "cand") -> str:
     return f"{prefix}_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:6]}"
 
 
-def clean_roles(roles: Sequence[str] | None, *, default: Sequence[str] = ("admin",)) -> list[str]:
-    return list(dict.fromkeys(str(r).strip() for r in (roles or ()) if str(r).strip())) or list(default)
+async def load_sync_baseline_rows(
+    pool: AsyncConnectionPool, *, active_version: str, server_name: str
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """加载同步对比基线：当前正式快照生效行与指定服务在 tool_registry 中的全部历史记录。"""
+    async with pool.connection() as conn:
+        active_rows = {
+            str(r["tool_name"]): dict(r)
+            for r in await (await conn.execute("SELECT * FROM tool_index_snapshot WHERE index_version=%s AND change_type<>'disabled';", (active_version,))).fetchall()
+        }
+        registry_rows = {
+            str(r["tool_name"]): dict(r)
+            for r in await (await conn.execute("SELECT * FROM tool_registry WHERE server_name=%s;", (server_name,))).fetchall()
+        }
+    return active_rows, registry_rows
 
 
 def build_snapshot_params(

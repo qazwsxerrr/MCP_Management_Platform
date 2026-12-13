@@ -41,7 +41,6 @@ class GatewayPolicyConfig(BaseModel):
     category_match_bonus: float = Field(0.25, ge=0.0, le=2.0)
     enable_mmr: bool = True
     mmr_lambda: float = Field(0.85, ge=0.0, le=1.0)
-    meta_cache_ttl_sec: int = Field(60, ge=0)
     search_cache_ttl_sec: int = Field(60, ge=0)
     enable_result_cache: bool = True
     schema_desc_max_len: int = Field(80, ge=20)

@@ -18,7 +18,6 @@ import {
   governanceApi,
   type BaselineItem,
   type EvalCaseResult,
-  type EvalSetMeta,
   type GateJobResult,
   type LlmTrace,
   type ReleaseBatchDetail,
@@ -48,7 +47,6 @@ interface GateDashboardProps {
   onCandidateVersionChange: (ver: string) => void;
   snapshots: SnapshotItem[];
   activeBaseline: BaselineItem | null;
-  activeEvalSet: EvalSetMeta | null;
   minCasesPerNewTool: number;
   onMinCasesChange: (val: number) => void;
   maxMrrDrop: number;
@@ -83,7 +81,6 @@ export function GateDashboard({
   onCandidateVersionChange,
   snapshots,
   activeBaseline,
-  activeEvalSet,
   minCasesPerNewTool,
   onMinCasesChange,
   maxMrrDrop,
@@ -291,7 +288,7 @@ export function GateDashboard({
   const accessVerified = summary?.access_zero_leak_verified ?? leaks === 0;
   const leaksOk = leaks === 0 && accessVerified;
   const coldStartOk = missingColdCount === 0;
-  const effBaseSummary = baseSummary ?? summary?.baseline_summary ?? activeBaseline?.summary ?? null;
+  const effBaseSummary = baseSummary ?? activeBaseline?.summary ?? null;
   const basePos = effBaseSummary?.executed_positive_cases ?? effBaseSummary?.positive_cases ?? effBaseSummary?.kinds?.positive ?? null;
   const candPos = summary?.executed_positive_cases ?? summary?.positive_cases ?? summary?.kinds?.positive ?? null;
 
@@ -342,7 +339,7 @@ export function GateDashboard({
             <span>
               本批新增题{" "}
               <strong className="font-medium text-[#1F1E1C]">
-                {release ? `${release.eval_cases_count} 题` : activeEvalSet ? `${activeEvalSet.case_count} 题` : "0 题"}
+                {release ? `${release.eval_cases_count} 题` : "0 题"}
               </strong>
             </span>
 

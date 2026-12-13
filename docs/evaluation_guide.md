@@ -1,111 +1,51 @@
-# 在线端到端评测与快照回放指南
+# 检索评测、首次基线采集与发布门禁指南
 
-本目录核心评测入口为 `scripts/evaluate_mock_retrieval.py`，采用**两阶段评测流程**：
-1. **首次在线评测（`--mode online`，默认）**：真实调用上层 LLM（Agent）与网关完成端到端测试，并自动将真实 LLM 生成的 `search_tools` 入参冻结为快照；
-2. **后续快速回放（`--mode replay`）**：复用冻结的真实 `search_tools` 入参快照，跳过上层 LLM，直接调用真实检索链路（Embedding + PG 向量 + BM25 + BGE-Reranker），用于快速调参回归。
+平台评测核心实现位于控制面 [backend/control/evaluation/retrieval.py](../backend/control/evaluation/retrieval.py) 与 [backend/control/evaluation/gate.py](../backend/control/evaluation/gate.py)，日常评测与基线生成统一通过 **Web 工作台「发布治理」页**（调用控制面 API 与后台 SSE 任务）发起，不再维护独立业务评测 CLI。
 
 ---
 
-## 一、前置准备（仅 `--mode online` 需要启动网关与 Mock 服务）
+## 一、两种评测方式
 
-在项目根目录 `D:\ai_code\MCP_Management_Platform` 下分别启动两个终端：
-
-```powershell
-# 终端 1：启动 100 工具 Mock MCP 舰队（8002 端口）
-.venv\Scripts\python.exe -m mock_fleet.mock_mcp_server
-```
-
-```powershell
-# 终端 2：启动无状态 MCP 网关（8000 端口）
-.venv\Scripts\python.exe -m gateway.app
-```
-
-> 若修改了网关代码或 `config/mcp_servers.yaml`，重启终端 2 即可生效。
+1. **Online 在线评测（`run_evaluation()`）** 是原有的独立 Agent 端到端评测函数，工作台生成基线与发布门禁均不调用它。
+2. **Replay 回放评测（`run_replay_evaluation()` / `run_release_gate()`）**：复用已保存的真实 `search_tools` 入参快照，关闭检索缓存（`use_cache=False`），直接对正式版本或候选快照调用真实 `ToolRetriever`（Embedding + PG 向量 + BM25 + Cross-Encoder Rerank），用于正式基线计算与候选发布门禁对比。
 
 ---
 
-## 二、阶段 1：首次真实 LLM 端到端评测（`--mode online`）
+## 二、通过工作台生成正式基线
 
-通过 `--concurrency` 设置并发数（`online` 默认 `2`，建议根据模型服务端并发限流设为 `4`~`8`）：
+在 Web 工作台进入「发布治理」页点击 **「生成基线」**（对应控制面接口 `GET /api/eval/baselines` 与 `POST /api/eval/baselines/refresh`）：
 
-```powershell
-# 全量 211 条，4 并发运行（自动保存快照至 .cache/search_inputs_snapshot.json）
-.venv\Scripts\python.exe scripts\evaluate_mock_retrieval.py --concurrency 4
-```
-
-常用变体：
-
-```powershell
-# 指定快照路径保存（避免覆盖历史快照）
-.venv\Scripts\python.exe scripts\evaluate_mock_retrieval.py --concurrency 4 --snapshot-path .cache\qwen38_v2_snapshot.json
-
-# 小批量抽样快速验证（不覆盖默认快照）
-.venv\Scripts\python.exe scripts\evaluate_mock_retrieval.py --limit 20 --concurrency 4 --no-save-snapshot
-
-# 仅跑指定类型（positive / out_of_scope / permission / tenant）
-.venv\Scripts\python.exe scripts\evaluate_mock_retrieval.py --kinds positive --concurrency 4
-```
-
-**输出产物**：
-- 端到端评测报告：`.cache/llm_e2e_eval.json`（含 Recall@1/5、MRR、call_accuracy、TTFT、总耗时、Token、网关分段耗时）
-- 冻结入参快照：`.cache/search_inputs_snapshot.json`（含每条 case 真实 LLM 生成的 `task`/`entity`/`action`/`category`）
+1. 优先读取当前版本在 PostgreSQL 绑定的累计题集。首次建基线时读取默认题集 `mock_fleet/fixtures/mock_tools_eval.json`，按题目 ID 和问题文本匹配已有快照。
+2. 仅对缺失入参且未命中缓存的题目调用 `capture_missing_search_inputs_via_llm()`。每题仅向真实模型提供系统提示、问题和 `search_tools` 定义，取首个工具调用的参数，不执行 Agent 循环。
+3. 全量 Replay 完成后，将题集、入参和结果写入 `release_eval_run`，并绑定到 `published_index_version`。采集失败或必要入参缺失时终止，不覆盖已有基线。
 
 ---
 
-## 三、阶段 2：复用快照快速回放与调参测试（`--mode replay`）
+## 三、候选版本发布前门禁
 
-`replay` 模式直接读取冻结快照调用真实 `ToolRetriever`（不消耗上层 LLM Token，全量约 15~25 秒，无需重启网关）：
-
-```powershell
-# 按当前 config/mcp_servers.yaml 默认配置回放（默认并发 4，可调高至 6~8）
-.venv\Scripts\python.exe scripts\evaluate_mock_retrieval.py --mode replay --concurrency 6
-```
-
-通过 `--policy-json` 临时覆盖 `GatewayPolicyConfig` 中的任意检索参数（PowerShell 中注意转义双引号）：
-
-```powershell
-# 测试收紧 rrf_top_n、调整 relative_cutoff_ratio 与校准 min_rerank_score（当前默认基线为 0.10）
-.venv\Scripts\python.exe scripts\evaluate_mock_retrieval.py --mode replay --concurrency 6 --policy-json '{\"min_rerank_score\": 0.10, \"rrf_top_n\": 10, \"relative_cutoff_ratio\": 0.15}'
-
-# 测试关闭加权（纯 BGE-Reranker 原始分）
-.venv\Scripts\python.exe scripts\evaluate_mock_retrieval.py --mode replay --concurrency 6 --policy-json '{\"action_match_bonus\": 0.0, \"category_match_bonus\": 0.0}'
-
-# 使用指定历史快照回放并单独输出报告
-.venv\Scripts\python.exe scripts\evaluate_mock_retrieval.py --mode replay --snapshot-path .cache\new_prompt_search_inputs_snapshot.json --output .cache\replay_exp1.json
-```
-
-**输出产物**：
-- 回放评测报告：`.cache/llm_replay_eval.json`（可通过 `--output` 自定义路径）
+1. 下游同步或描述覆盖生成候选快照后，在「发布治理」页第 4 步点击 **「开始评测」**（`POST /api/governance/gate`）。
+2. 后端合并当前正式基线的历史题集与本批新增冷启动题集；对缺失真实入参的新增题，自动调用真实 LLM 按 `search_tools` 工具定义补采并缓存至 `.cache/extra_search_inputs_cache.json`。
+3. 门禁统一按全量 Replay 口径判定：
+   - **Recall@5**：候选 ≥ 正式基线
+   - **MRR**：基线 MRR − 候选 MRR ≤ `0.02`（绝对降幅）
+   - **权限与租户零泄漏**：`access_leaks == 0` 且必须实际执行权限隔离用例
+   - **冷启动覆盖**：每个新增启用工具至少包含 `2` 条实际参与评测的正例用例
+4. 未通过门禁或使用抽样/临时调参的结果不可用于正式发布；后端发布接口会强制复核批次与合格评测记录。
 
 ---
 
-## 四、CLI 参数速查
+## 四、当前校准后的检索参数基线（`config/mcp_servers.yaml`）
 
-| 参数 | 默认值 | 说明 |
-| --- | --- | --- |
-| `--mode` | `online` | `online`（真实 LLM 评测 + 保存快照）或 `replay`（复用快照回放检索） |
-| `--concurrency` | `online: 2` / `replay: 4` | 并发请求数；提高并发可显著缩短总耗时（注意不要超过模型端点限流） |
-| `--limit` | 全量 | 抽样条数（按权限/域外/正例比例抽样） |
-| `--kinds` | 全部 | 逗号分隔过滤用例类型：`positive,out_of_scope,permission,tenant` |
-| `--snapshot-path` | `.cache/search_inputs_snapshot.json` | `online` 保存路径 / `replay` 读取路径 |
-| `--no-save-snapshot` | `False` | `online` 模式下不覆盖写入快照 |
-| `--policy-json` | `None` | `[replay]` 临时覆盖检索策略参数的 JSON 字符串 |
-| `--gateway-url` | 读取 `.env` 配置 | `[online]` 指定网关 Streamable HTTP 地址 |
-| `--output` | `.cache/llm_e2e_eval.json` 或 `llm_replay_eval.json` | 自定义评测报告 JSON 输出路径 |
-
----
-
-## 五、当前校准后的检索参数基线（`config/mcp_servers.yaml`）
-
-基于 3.7 正向描述重写与抽象化 `search_tools` 提示词后的 211 条真实快照（`.cache/new_prompt_search_inputs_snapshot.json`）校准：
+基于 3.7 正向描述重写与抽象化 `search_tools` 提示词后的 211 条真实快照校准：
 - `min_rerank_score: 0.10`（正例 P05 为 `0.5323`，域外最高干扰分为 `0.0375`；`0.04 ~ 0.15` 平台期稳定达成 Recall@5 `99.0%` + 域外拦截 `9/9`）
 - `relative_cutoff_ratio: 0.15`、`action_match_bonus: 0.25`、`category_match_bonus: 0.25`
-- 各阶段窗口：`dense_top_k: 20`、`bm25_top_k: 20`、`rrf_top_n: 10`、`default_top_k: 5`（100% RRF 粗排召回拐点，平均返回约 `2.42` 个工具）
+- 各阶段窗口：`dense_top_k: 20`、`bm25_top_k: 20`、`rrf_top_n: 10`、`default_top_k: 5`
 
 ---
 
-## 六、相关脚本
+## 五、相关开发与初始化模块
 
-- `scripts/generate_mock_tools.py`：生成 100 工具定义（含正向描述、边界 `constraints`、实体标签）与 211 条评测集（`data/mock_tools_data.json`、`data/mock_tools_eval.json`）
-- `scripts/seed_database.py`：初始化 PostgreSQL 表结构与索引，按 `content_hash` 增量计算向量并同步策略
-- `scripts/sync_mcp_server.py`：拉取下游 MCP `tools/list`（已启用 `CacheConfig(share_public=False)`），统一执行质检、离线描述重写/分类与安全默认门禁（`cache_scope='private'`、`cacheable=false`、影子隔离）后增量入库
+- `mock_fleet/generator.py`：生成 100 工具定义与 211 条评测集（`mock_fleet/fixtures/mock_tools_data.json`、`mock_fleet/fixtures/mock_tools_eval.json`）
+- `backend/cli/seed.py`：显式初始化 PostgreSQL 表结构、本地开发 JWT 密钥对、种子服务与默认角色策略（`--keys-only` 仅准备开发密钥）
+- `backend/cli/dev.py`：本机 Windows 开发环境独立启动控制面（委托官方 `langgraph dev`）
+- `backend/control/evaluation/retrieval.py` 与 `backend/control/evaluation/gate.py` 提供真实入参采集、基线回放和发布门禁。

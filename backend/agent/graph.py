@@ -26,12 +26,12 @@ from langchain_core.callbacks import BaseCallbackHandler, UsageMetadataCallbackH
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import StructuredTool
-from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from loguru import logger
 
+from backend.core.database import create_chat_llm
 from backend.core.logging import set_trace_id
 from backend.core.settings import Settings, get_settings
 from backend.gateway.auth import DEFAULT_TENANT_ID, issue_access_token
@@ -103,19 +103,6 @@ async def _fetch_gateway_approval_meta(adapter: MCPAdapter) -> dict[str, dict[st
     return data
 
 
-def _make_chat_model(model: str, api_key: str, base_url: str, label: str, temperature: float = 0.0) -> ChatOpenAI:
-    return ChatOpenAI(
-        model=model,
-        api_key=api_key,
-        base_url=base_url,
-        temperature=temperature,
-        timeout=60.0,
-        max_retries=1,
-        stream_usage=True,
-        callbacks=[_LLMErrorCallback(f"{label}:{model}")],
-    )
-
-
 def create_gateway_adapter(
     *,
     user_id: str,
@@ -149,13 +136,24 @@ async def make_graph(config: RunnableConfig | None = None) -> AsyncIterator[Any]
     """
     cfg = get_settings()
     configurable = dict((config or {}).get("configurable") or {})
-    primary = _make_chat_model(cfg.llm_model, cfg.openai_api_key, cfg.openai_base_url, "primary")
-    fallback_mw: list[AgentMiddleware[Any, Any, Any]] = []
-    if cfg.fallback_llm_model.strip() and cfg.fallback_openai_api_key.strip() and cfg.fallback_openai_base_url.strip():
-        fallback = _make_chat_model(
-            cfg.fallback_llm_model, cfg.fallback_openai_api_key, cfg.fallback_openai_base_url, "fallback"
-        )
-        fallback_mw.append(ModelFallbackMiddleware(fallback))
+    primary = create_chat_llm(
+        cfg,
+        use_fallback=False,
+        timeout=60.0,
+        max_retries=1,
+        stream_usage=True,
+        callbacks=[_LLMErrorCallback(f"primary:{cfg.llm_model}")],
+    )
+    assert primary is not None
+    fallback = create_chat_llm(
+        cfg,
+        use_fallback=True,
+        timeout=60.0,
+        max_retries=1,
+        stream_usage=True,
+        callbacks=[_LLMErrorCallback(f"fallback:{cfg.fallback_llm_model}")],
+    )
+    fallback_mw: list[AgentMiddleware[Any, Any, Any]] = [ModelFallbackMiddleware(fallback)] if fallback is not None else []
 
     require_approval = bool(configurable.get("require_approval", True))
 

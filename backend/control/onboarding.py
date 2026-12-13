@@ -4,18 +4,19 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import inspect
 import json
 import re
-import time
-from collections.abc import Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any
 
+from fastmcp.utilities.json_schema import dereference_refs
 from jsonschema import Draft202012Validator
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
-from loguru import logger
 from pydantic import BaseModel, Field
 
+from backend.core.database import build_chat_runnable_with_fallback, invoke_chat_runnable_with_fallback
+from backend.core.server_registry import GatewayPolicyConfig
 from backend.core.settings import Settings, get_settings
 from backend.gateway.retriever import (
     SynonymsConfig,
@@ -210,34 +211,6 @@ def inspect_tool_quality(
     return issues
 
 
-def build_rewrite_llm(settings: Settings | None = None) -> ChatOpenAI:
-    """构造离线重写主 ChatOpenAI 客户端（低温度、真实调用、出错即停）。"""
-    cfg = settings or get_settings()
-    return ChatOpenAI(
-        model=cfg.llm_model,
-        api_key=cfg.openai_api_key,
-        base_url=cfg.openai_base_url,
-        temperature=0.0,
-        timeout=30.0,
-        max_retries=0 if cfg.fallback_llm_model.strip() else 1,
-    )
-
-
-def build_fallback_rewrite_llm(settings: Settings | None = None) -> ChatOpenAI | None:
-    """若环境配置了显式备模型，构造离线重写备 ChatOpenAI 客户端。"""
-    cfg = settings or get_settings()
-    if not (cfg.fallback_llm_model.strip() and cfg.fallback_openai_api_key.strip() and cfg.fallback_openai_base_url.strip()):
-        return None
-    return ChatOpenAI(
-        model=cfg.fallback_llm_model,
-        api_key=cfg.fallback_openai_api_key,
-        base_url=cfg.fallback_openai_base_url,
-        temperature=0.0,
-        timeout=60.0,
-        max_retries=1,
-    )
-
-
 async def rewrite_tool_description_offline(
     *,
     tool_name: str,
@@ -247,15 +220,12 @@ async def rewrite_tool_description_offline(
     known_categories: Collection[str] = (),
     examples: Collection[Any] = (),
     issues: Collection[str] = (),
-    llm: ChatOpenAI | None = None,
+    llm: Any = None,
     settings: Settings | None = None,
     trace_out: dict[str, Any] | None = None,
 ) -> RewrittenToolDescription:
     """离线调用主 LLM 结构化重写工具描述，并同步产出 category 与冷启动候选测试题。"""
     cfg = settings or get_settings()
-    model = llm or build_rewrite_llm(cfg)
-    model_used, used_fallback, fallback_reason = cfg.llm_model, False, None
-
     synonyms = get_synonyms_config()
     cats = list(dict.fromkeys(known_categories or synonyms.known_categories))
     issues_text = ", ".join(issues) if issues else "metadata_classification"
@@ -271,29 +241,15 @@ async def rewrite_tool_description_offline(
         f"{examples_line}"
     )
     messages = [SystemMessage(content=REWRITE_SYSTEM_PROMPT), HumanMessage(content=user_msg)]
-    t0 = time.perf_counter()
-    try:
-        result = await model.with_structured_output(
-            RewrittenToolDescription, method="function_calling"
-        ).ainvoke(messages)
-    except Exception as primary_exc:
-        fallback = None if llm is not None else build_fallback_rewrite_llm(cfg)
-        if fallback is None:
-            raise
-        fallback_reason = f"{type(primary_exc).__name__}: {primary_exc}"
-        logger.error(
-            "离线重写主 LLM ({}) 失败，显式切换至备模型 ({}) [tool={}]: {}",
-            cfg.llm_model,
-            cfg.fallback_llm_model,
-            tool_name,
-            fallback_reason,
-        )
-        used_fallback = True
-        model_used = cfg.fallback_llm_model
-        result = await fallback.with_structured_output(
-            RewrittenToolDescription, method="function_calling"
-        ).ainvoke(messages)
-    latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+    runnable, primary_model, fallback_model, custom_llm = build_chat_runnable_with_fallback(
+        configure=lambda m: m.with_structured_output(RewrittenToolDescription, method="function_calling"),
+        settings=cfg,
+        llm=llm,
+    )
+    result, llm_meta = await invoke_chat_runnable_with_fallback(
+        runnable, messages, primary_model=primary_model, fallback_model=fallback_model,
+        context_label=f"离线重写[tool={tool_name}]", custom_llm=custom_llm,
+    )
 
     if not isinstance(result, RewrittenToolDescription):
         result = RewrittenToolDescription.model_validate(result)
@@ -306,11 +262,7 @@ async def rewrite_tool_description_offline(
     )[:3]
     if trace_out is not None:
         trace_out.update({
-            "primary_model": cfg.llm_model,
-            "model_used": model_used,
-            "used_fallback": used_fallback,
-            "fallback_reason": fallback_reason,
-            "latency_ms": latency_ms,
+            **llm_meta,
             "input": {"system_prompt": REWRITE_SYSTEM_PROMPT, "user_prompt": user_msg},
             "output": result.model_dump(mode="json"),
         })
@@ -430,3 +382,218 @@ def normalize_tool_metadata(
         "stripped_reserved_fields": stripped_reserved_fields,
         "applied_param_patches": applied_param_patches,
     }
+
+
+def clean_roles(roles: Sequence[str] | None, *, default: Sequence[str] = ("admin",)) -> list[str]:
+    return list(dict.fromkeys(str(r).strip() for r in (roles or ()) if str(r).strip())) or list(default)
+
+
+def _schema_has_refs(schema: Any) -> bool:
+    return isinstance(schema, Mapping) and (
+        "$defs" in schema or "$ref" in schema or "definitions" in schema
+        or any(_schema_has_refs(v) for v in schema.values() if isinstance(v, Mapping))
+    )
+
+
+def is_raw_schema_equivalent(prev: Mapping[str, Any] | None, raw_schema: Mapping[str, Any], raw_schema_hash: str) -> bool:
+    """兼容 FastMCP 传输时展开 $defs/$ref 的等价 Schema，避免未变工具误判更新。"""
+    if prev is None:
+        return False
+    if prev.get("raw_schema_hash") == raw_schema_hash:
+        return True
+    prev_schema = prev.get("input_schema")
+    if isinstance(prev_schema, Mapping) and (_schema_has_refs(prev_schema) or _schema_has_refs(raw_schema)):
+        try:
+            return compute_raw_schema_hash(dereference_refs(copy.deepcopy(dict(prev_schema)))) == compute_raw_schema_hash(
+                dereference_refs(copy.deepcopy(dict(raw_schema)))
+            )
+        except Exception:
+            return False
+    return False
+
+
+def is_raw_tool_unchanged(prev: Mapping[str, Any] | None, raw_desc: str, raw_schema: Mapping[str, Any], raw_schema_hash: str) -> bool:
+    return bool(prev is not None and prev["raw_description"] == raw_desc and is_raw_schema_equivalent(prev, raw_schema, raw_schema_hash))
+
+
+def _resolve_description_override(prev_live: Mapping[str, Any] | None, prev_reg: Mapping[str, Any] | None) -> str | None:
+    raw_ovr = (prev_reg or {}).get("description_override") or (prev_live or {}).get("description_override")
+    return raw_ovr.strip() if isinstance(raw_ovr, str) and raw_ovr.strip() else None
+
+
+def _compute_live_change_reasons(
+    prev_live: Mapping[str, Any], *, force: bool, schema_bumped: bool, new_schema_hash: str, content_hash: str,
+    category: str, effective_description: str, description: str, raw_description: str, eff_raw_schema_hash: str, constraints: Sequence[str],
+) -> list[str]:
+    """统一计算既有工具相对当前正式快照的变更原因（供同步预判与逐工具治理共用）。"""
+    return [
+        lbl for lbl, cond in (
+            ("force_sync", force), ("schema_version_bumped", schema_bumped),
+            ("schema_hash_changed", (prev_live.get("schema_hash") or "") != new_schema_hash),
+            ("content_hash_changed", prev_live["content_hash"] != content_hash),
+            ("category_changed", prev_live["category"] != category),
+            ("effective_description_changed", prev_live["effective_description"] != effective_description),
+            ("description_changed", prev_live["description"] != description),
+            ("raw_description_changed", prev_live["raw_description"] != raw_description),
+            ("raw_schema_hash_changed", prev_live["raw_schema_hash"] != eff_raw_schema_hash),
+            ("constraints_changed", list(prev_live.get("constraints") or ()) != list(constraints)),
+        ) if cond
+    ]
+
+
+def has_live_tool_diff(
+    tool: Any, active_rows: Mapping[str, Mapping[str, Any]], registry_rows: Mapping[str, Mapping[str, Any]],
+    policy: GatewayPolicyConfig, settings: Settings,
+) -> bool:
+    """判断单个远端工具相对当前正式快照是否存在变化（与 govern_remote_tool 共用同一套差异公式）。"""
+    tname = str(tool.name)
+    prev_live = active_rows.get(tname)
+    if prev_live is None:
+        return True
+    raw_desc = tool.description or ""
+    raw_schema = dict(getattr(tool, "input_schema", None) or {"type": "object", "properties": {}})
+    raw_schema_hash = compute_raw_schema_hash(raw_schema)
+    if not is_raw_tool_unchanged(prev_live, raw_desc, raw_schema, raw_schema_hash):
+        return True
+
+    eff_desc = _resolve_description_override(prev_live, registry_rows.get(tname)) or prev_live["description"]
+    prev_eff = (prev_live.get("description_override") or "").strip() or prev_live["description"]
+    new_shash = compute_schema_hash(prev_live["input_schema"], policy.stripped_fields)
+    prev_shash = prev_live.get("schema_hash") or ""
+    chash = (
+        prev_live["content_hash"] if eff_desc == prev_eff
+        else compute_tool_content_hash(build_embedding_text(tname, prev_live["category"], eff_desc, prev_live["input_schema"], policy.stripped_fields), settings.embedding_model)
+    )
+    return bool(_compute_live_change_reasons(
+        prev_live, force=False, schema_bumped=bool(prev_shash and prev_shash != new_shash),
+        new_schema_hash=new_shash, content_hash=chash, category=prev_live["category"],
+        effective_description=eff_desc, description=prev_live["description"], raw_description=raw_desc,
+        eff_raw_schema_hash=str(prev_live.get("raw_schema_hash") or raw_schema_hash), constraints=prev_live.get("constraints") or (),
+    ))
+
+
+async def govern_remote_tool(
+    *, tool: Any, server_name: str, prev_live: Mapping[str, Any] | None, prev_reg: Mapping[str, Any] | None,
+    policy: GatewayPolicyConfig, settings: Settings, synonyms: SynonymsConfig,
+    target_roles: Sequence[str] | None = None, force: bool = False, rewrite_llm: Any = None,
+    on_llm_start: Callable[[str, list[str]], Any | Awaitable[Any]] | None = None,
+) -> dict[str, Any]:
+    """执行单个远端工具的完整治理计算：差异判定、质检、离线重写/分类、Schema 版本与向量复用判定。"""
+    tname, raw_desc = str(tool.name), tool.description or ""
+    raw_schema = dict(getattr(tool, "input_schema", None) or {"type": "object", "properties": {}})
+    raw_schema_hash = compute_raw_schema_hash(raw_schema)
+    stripped_reserved = sorted((set((raw_schema.get("properties") or {}).keys()) | set(raw_schema.get("required") or [])) & set(policy.stripped_fields))
+
+    prev, is_new = (prev_live or prev_reg), (prev_live is None)
+    was_published = bool(prev_reg is not None and prev_reg.get("first_published_at") is not None)
+    desc_override = _resolve_description_override(prev_live, prev_reg)
+    roles = clean_roles(target_roles) if is_new else clean_roles((prev_live or {}).get("target_roles"))
+    runtime_src = prev_reg if prev_reg is not None else prev_live
+    require_approval = bool(runtime_src["require_approval"]) if runtime_src is not None else False
+    eff_raw_schema_hash = str(prev["raw_schema_hash"]) if (prev and is_raw_schema_equivalent(prev, raw_schema, raw_schema_hash) and prev.get("raw_schema_hash")) else raw_schema_hash
+
+    quality_issues, llm_triggered, llm_trace, applied_param_patches, tool_eval_cases = [], False, None, {}, []
+    rewritten_flag = classified_flag = reuse_prev_chash = False
+    if is_raw_tool_unchanged(prev, raw_desc, raw_schema, raw_schema_hash) and not force:
+        assert prev is not None
+        governance_mode, category = "reused_cached_rewrite", prev["category"]
+        tdesc, tschema, tconstraints = prev["description"], prev["input_schema"], list(prev["constraints"] or ())
+        reuse_prev_chash = True
+    else:
+        clean_qc = strip_reserved_schema_fields(raw_schema, policy.stripped_fields)
+        quality_issues = inspect_tool_quality(raw_desc, clean_qc)
+        governance_mode = "rewrite_and_classify" if quality_issues else "classify_only_keep_raw"
+        if on_llm_start is not None:
+            res = on_llm_start(governance_mode, quality_issues)
+            if inspect.isawaitable(res):
+                await res
+        trace_buf: dict[str, Any] = {}
+        llm_out = await rewrite_tool_description_offline(
+            tool_name=tname, raw_description=raw_desc, clean_schema=clean_qc, server_name=server_name,
+            known_categories=synonyms.known_categories, examples=(prev or {}).get("examples") or (),
+            issues=quality_issues, llm=rewrite_llm, settings=settings, trace_out=trace_buf,
+        )
+        llm_triggered, llm_trace, category = True, trace_buf, llm_out.category
+        rewritten_flag, classified_flag = bool(quality_issues), not quality_issues
+        if llm_out.eval_queries:
+            tool_eval_cases = build_candidate_eval_cases(tool_name=tname, queries=llm_out.eval_queries, roles=roles)
+        norm = normalize_tool_metadata(
+            tool_name=tname, raw_description=raw_desc, raw_input_schema=raw_schema, stripped_fields=policy.stripped_fields,
+            rewritten=llm_out if quality_issues else None, existing_constraints=prev["constraints"] if prev else (),
+        )
+        tdesc, tschema, tconstraints = norm["description"], norm["input_schema"], norm["constraints"]
+        stripped_reserved, applied_param_patches = norm["stripped_reserved_fields"], norm["applied_param_patches"]
+
+    cacheable = bool(runtime_src["cacheable"]) if runtime_src else False
+    cache_ttl_sec = int(runtime_src["cache_ttl_sec"]) if runtime_src else 0
+    cache_scope = (runtime_src.get("cache_scope") if runtime_src else None) or "private"
+    ce_type, ce_arg = (runtime_src.get("cache_entity_type"), runtime_src.get("cache_entity_arg")) if runtime_src else (None, None)
+
+    eff_desc = desc_override or tdesc
+    new_shash = compute_schema_hash(tschema, policy.stripped_fields)
+    prev_shash, prev_sver = ((prev.get("schema_hash") or ""), (prev.get("schema_version") or "")) if prev else ("", "")
+    schema_bumped = bool(prev and prev_shash and prev_shash != new_shash)
+    schema_version = bump_schema_version(prev_sver if schema_bumped else None, new_shash) if (prev is None or schema_bumped) else (prev_sver or bump_schema_version(None, new_shash))
+
+    emb_text = build_embedding_text(tname, category, eff_desc, tschema, policy.stripped_fields)
+    prev_eff = ((prev.get("description_override") or "").strip() or prev["description"]) if prev else ""
+    chash = prev["content_hash"] if (reuse_prev_chash and prev is not None and eff_desc == prev_eff) else compute_tool_content_hash(emb_text, settings.embedding_model)
+    live_enabled = bool(prev_reg["is_enabled"]) if prev_reg is not None else (True if prev_live is None else bool(prev_live["is_enabled"]))
+    record: dict[str, Any] = {
+        "tool_name": tname, "server_name": server_name, "category": category, "require_approval": require_approval,
+        "description": tdesc, "description_override": desc_override, "effective_description": eff_desc,
+        "raw_description": raw_desc, "raw_schema_hash": eff_raw_schema_hash, "input_schema": tschema,
+        "schema_hash": new_shash, "schema_version": schema_version, "examples": (prev or {}).get("examples") or [],
+        "constraints": tconstraints, "cacheable": cacheable, "cache_ttl_sec": cache_ttl_sec,
+        "cache_entity_type": ce_type, "cache_entity_arg": ce_arg, "cache_scope": cache_scope,
+        "is_enabled": live_enabled if (prev_live is not None or was_published) else True,
+        "target_roles": roles, "content_hash": chash, "emb_text": emb_text, "prev_live": prev_live,
+    }
+
+    skip_reason: str | None = None
+    emb_src: Mapping[str, Any] | None = None
+    if is_new:
+        change_type = status_badge = record["change_type"] = "added"
+        change_reasons = [
+            lbl for lbl, cond in (
+                ("reintroduced_tool" if was_published else "new_tool", True), ("force_sync", force),
+                ("raw_description_changed", bool(prev_reg and prev_reg["raw_description"] != raw_desc)),
+                ("raw_schema_changed", bool(prev_reg and not is_raw_schema_equivalent(prev_reg, raw_schema, raw_schema_hash))),
+                ("roles_changed", bool(prev_reg and target_roles is not None)),
+            ) if cond
+        ]
+        emb_src = prev_reg
+    else:
+        assert prev_live is not None
+        change_reasons = _compute_live_change_reasons(
+            prev_live, force=force, schema_bumped=schema_bumped, new_schema_hash=new_shash, content_hash=chash,
+            category=category, effective_description=eff_desc, description=tdesc, raw_description=raw_desc,
+            eff_raw_schema_hash=eff_raw_schema_hash, constraints=tconstraints,
+        )
+        if not change_reasons:
+            change_type, embedding_action = "unchanged", "skipped"
+            status_badge = "disabled_manual" if not live_enabled else "unchanged"
+            skip_reason = "manual_disabled_preserved" if not live_enabled else "unchanged_live_dual_hash"
+        else:
+            change_type = status_badge = record["change_type"] = "updated"
+            emb_src = prev_live
+
+    if change_type != "unchanged":
+        if not force and emb_src and emb_src["content_hash"] == chash and emb_src.get("embedding") is not None:
+            record["embedding"] = emb_src["embedding"]
+            embedding_action = "reused"
+        else:
+            embedding_action = "embedded"
+
+    detail = {
+        "tool_name": tname, "server_name": server_name, "change_type": change_type, "status_badge": status_badge,
+        "change_reasons": change_reasons, "skip_reason": skip_reason, "embedding_action": embedding_action,
+        "schema_version": schema_version, "schema_bumped": schema_bumped, "target_roles": roles,
+        "governance_mode": governance_mode, "quality_issues": quality_issues, "llm_triggered": llm_triggered,
+        "llm_trace": llm_trace, "raw_description": raw_desc, "description": tdesc, "description_override": desc_override,
+        "effective_description": eff_desc, "constraints": list(tconstraints), "category": category,
+        "require_approval": require_approval, "applied_param_patches": applied_param_patches,
+        "security_normalization": {"stripped_reserved_fields": stripped_reserved, "cache_scope": cache_scope, "cacheable": cacheable, "cache_ttl_sec": cache_ttl_sec, "isolated_registry_enabled": False if is_new else live_enabled},
+        "candidate_eval_cases": tool_eval_cases,
+    }
+    return {"record": record, "detail": detail, "change_type": change_type, "embedding_action": embedding_action, "schema_bumped": schema_bumped, "rewritten": rewritten_flag, "classified": classified_flag, "eval_cases": tool_eval_cases}

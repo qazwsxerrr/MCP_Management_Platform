@@ -133,7 +133,7 @@ export interface SnapshotsResponse {
   snapshots: SnapshotItem[];
 }
 
-// ==================== Eval Sets & Baselines ====================
+// ==================== Eval Cases & Baselines ====================
 
 export interface EvalCaseItem {
   id: string;
@@ -143,25 +143,6 @@ export interface EvalCaseItem {
   expected_tools: string[];
   forbidden_tools?: string[];
   expected_empty?: boolean;
-}
-
-export interface EvalSetMeta {
-  name: string;
-  path: string;
-  server_name: string | null;
-  candidate_version: string | null;
-  case_count: number;
-  updated_at: string;
-}
-
-export interface EvalSetDetail {
-  name: string;
-  path: string;
-  server_name: string | null;
-  candidate_version: string | null;
-  note: string;
-  generated_at?: string | null;
-  cases: EvalCaseItem[];
 }
 
 export interface EvalSummaryMetrics {
@@ -182,7 +163,6 @@ export interface EvalSummaryMetrics {
   access_leaks?: number;
   total_avg_ms?: number | null;
   total_p95_ms?: number | null;
-  baseline_summary?: EvalSummaryMetrics | null;
   inherited_case_count?: number;
   added_case_count?: number;
   [key: string]: unknown;
@@ -218,6 +198,7 @@ export interface ReleaseEvalRun {
   retrieval_config: Record<string, unknown>;
   eval_cases_hash: string;
   summary: EvalSummaryMetrics;
+  baseline_summary?: EvalSummaryMetrics | null;
   gate: GateDecision & {
     ineligible_reasons?: string[];
     added_tools?: string[];
@@ -341,9 +322,6 @@ export interface IsolationCheck {
   candidate_version: string | null;
   active_index_version_unchanged: string;
   isolated_new_tools_count: number;
-  isolated_new_tools_enabled_in_registry: boolean;
-  live_registry_untouched: boolean;
-  live_search_cache_untouched: boolean;
 }
 
 export interface SyncJobResult {
@@ -372,8 +350,6 @@ export interface SyncJobResult {
   missing_from_remote_tools?: string[];
   schema_bumped_tools: string[];
   generated_eval_cases: EvalCaseItem[];
-  exported_eval_path: string | null;
-  eval_set_name: string | null;
   isolation_check: IsolationCheck;
   tool_details: SyncToolDetail[];
 }
@@ -577,30 +553,6 @@ export const governanceApi = {
       { method: "DELETE" },
     ),
 
-  listEvalSets: () => apiRequest<{ count: number; sets: EvalSetMeta[] }>("/api/eval/sets"),
-  getEvalSet: (name: string) => apiRequest<EvalSetDetail>(`/api/eval/sets/${encodeURIComponent(name)}`),
-  saveEvalSet: (
-    name: string,
-    payload: {
-      server_name?: string | null;
-      candidate_version?: string | null;
-      note?: string;
-      cases: EvalCaseItem[];
-    },
-  ) =>
-    apiRequest<{ name: string; path: string; case_count: number; saved: boolean }>(
-      `/api/eval/sets/${encodeURIComponent(name)}`,
-      {
-        method: "PUT",
-        body: JSON.stringify(payload),
-      },
-    ),
-  deleteEvalSet: (name: string) =>
-    apiRequest<{ name: string; deleted: boolean }>(`/api/eval/sets/${encodeURIComponent(name)}`, {
-      method: "DELETE",
-    }),
-  getEvalSetDownloadUrl: (name: string) => `/api/eval/sets/${encodeURIComponent(name)}/download`,
-
   listReleases: (params?: { limit?: number; server_name?: string }) =>
     apiRequest<ReleasesListResponse>("/api/releases", { query: params }),
   getRelease: (releaseId: string) =>
@@ -620,7 +572,11 @@ export const governanceApi = {
     }),
 
   listBaselines: () => apiRequest<BaselinesResponse>("/api/eval/baselines"),
-  refreshBaseline: (payload: { baseline_name?: string; limit?: number | null; concurrency?: number }) =>
+  refreshBaseline: (payload: {
+    baseline_name?: string;
+    limit?: number | null;
+    concurrency?: number;
+  }) =>
     apiRequest<JobSummary>("/api/eval/baselines/refresh", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -631,7 +587,6 @@ export const governanceApi = {
     roles?: string[] | null;
     disable_missing?: boolean;
     force?: boolean;
-    eval_set_name?: string | null;
   }) =>
     apiRequest<JobSummary>("/api/governance/sync", {
       method: "POST",
@@ -642,8 +597,6 @@ export const governanceApi = {
     candidate_version?: string | null;
     release_id?: string | null;
     baseline_path?: string | null;
-    extra_eval_set_name?: string | null;
-    extra_eval_path?: string | null;
     min_cases_per_new_tool?: number;
     max_mrr_drop?: number;
     limit?: number | null;

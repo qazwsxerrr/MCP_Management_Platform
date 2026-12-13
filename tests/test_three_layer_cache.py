@@ -12,8 +12,7 @@ from fastmcp.client.transports import StreamableHttpTransport
 from psycopg.rows import dict_row
 
 from backend.core.database import (
-    bump_perm_version,
-    bump_registry_version,
+    bump_runtime_version,
     create_pg_pool,
     create_redis_client,
 )
@@ -162,7 +161,7 @@ async def test_published_view_metadata_hit_and_registry_version_refresh(gateway_
             assert r1["ok"] is True
 
         # 递增版本号 -> 网关通过推送刷新本地 PublishedConfigView
-        next_reg = await bump_registry_version(pool, redis_client)
+        next_reg = (await bump_runtime_version(pool, redis_client, bump_registry=True)).registry_version
         async with httpx.AsyncClient(timeout=5.0) as http:
             for _ in range(50):
                 cur_reg = ((await http.get(health_url)).json().get("runtime_state") or {}).get("registry_version", 0)
@@ -226,7 +225,7 @@ async def test_search_cache_user_isolation_and_no_cross_user_invalidation(gatewa
                 (user_a,),
             )
             await conn.commit()
-        await bump_perm_version(pool, redis_client)
+        await bump_runtime_version(pool, redis_client, bump_perm=True)
 
         # 4. user_a 检索同一 query：不串 user_b 缓存，能看到 database_query_readonly
         async with _make_client(gateway_server, user_id=user_a, roles=["common"], trace_id=ta1) as client:
@@ -258,7 +257,7 @@ async def test_search_cache_user_isolation_and_no_cross_user_invalidation(gatewa
                 (user_a,),
             )
             await conn.commit()
-        await bump_perm_version(pool, redis_client)
+        await bump_runtime_version(pool, redis_client, bump_perm=True)
         await redis_client.aclose()
         await pool.close()
 

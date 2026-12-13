@@ -43,11 +43,11 @@ from backend.core.database import (
     create_pg_pool,
     create_redis_client,
     create_reranker,
-    get_active_index_version,
+    get_runtime_state,
 )
 from backend.core.server_registry import get_gateway_policy_config
 from backend.core.settings import PROJECT_ROOT, get_settings
-from backend.gateway.app import create_gateway_mcp
+from backend.gateway.app import create_gateway_mcp, get_search_tools_openai_tool
 from backend.gateway.auth import issue_access_token
 from backend.gateway.policy import PolicyEngine
 from backend.gateway.retriever import RequestIdentity, ToolRetriever
@@ -124,6 +124,21 @@ def test_gateway_imports_cleanly_in_isolated_subprocess() -> None:
     )
     assert proc.returncode == 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}"
     assert proc.stdout.strip() == "OK"
+
+
+@pytest.mark.asyncio
+async def test_search_tools_openai_tool_matches_live_gateway_definition() -> None:
+    """评测采集复用的 search_tools 工具规范必须与网关对外暴露的真实定义完全一致。"""
+    exported = get_search_tools_openai_tool()
+    assert exported["type"] == "function"
+    fn = exported["function"]
+    mcp = create_gateway_mcp()
+    live_tool = next(t for t in await mcp.list_tools() if t.name == "search_tools")
+    assert fn["name"] == live_tool.name == "search_tools"
+    assert fn["description"] == (live_tool.description or "")
+    assert fn["parameters"] == live_tool.parameters
+    assert "identity" not in fn["parameters"]["properties"]
+    assert "service" not in fn["parameters"]["properties"]
 
 
 # -------------------- 集成验收：独立启动、双实例一致、候选隔离 --------------------
@@ -322,7 +337,7 @@ async def test_online_and_control_replay_retrievers_match_on_published_index() -
     retriever_cp = ToolRetriever(pool_cp, redis_cp, shared_embeddings, shared_reranker, policy_cfg, pe_cp)  # type: ignore[arg-type]
 
     try:
-        active_ver = await get_active_index_version(pool_dp, redis_dp)
+        active_ver = (await get_runtime_state(pool_dp, redis_dp)).active_index_version
         for case in sample_cases:
             sargs = case["search_args"]
             ident = build_replay_identity(case, trace_id=f"tr_parity_{uuid.uuid4().hex[:8]}")
@@ -397,7 +412,7 @@ async def test_candidate_snapshot_tool_is_isolated_from_online_gateway() -> None
     shash = compute_schema_hash(schema, policy_cfg.stripped_fields)
 
     try:
-        active_ver = await get_active_index_version(pool, redis_client)
+        active_ver = (await get_runtime_state(pool, redis_client)).active_index_version
         vec = Vector(await embeddings.aembed_query(emb_text))
         row = {
             "tool_name": shadow_tool,

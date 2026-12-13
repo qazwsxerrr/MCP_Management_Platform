@@ -14,6 +14,7 @@ from psycopg_pool import AsyncConnectionPool
 from backend.core.database import (
     PostCommitSyncError,
     RuntimeVersionState,
+    bump_runtime_version_in_tx,
     create_embeddings,
     create_pg_pool,
     create_redis_client,
@@ -53,42 +54,6 @@ async def managed_control_deps(
             await eff_redis.aclose()
         if pool is None:
             await eff_pool.close()
-
-
-async def _bump_runtime_version_in_tx(
-    conn: Any,
-    *,
-    bump_registry: bool = False,
-    bump_perm: bool = False,
-    require_state: bool = True,
-) -> RuntimeVersionState | None:
-    """在当前 PostgreSQL 事务内串行递增运行版本号并返回最新权威状态。"""
-    reg_delta = 1 if bump_registry else 0
-    perm_delta = 1 if bump_perm else 0
-    row = await (
-        await conn.execute(
-            """
-            UPDATE gateway_runtime_state
-            SET registry_version = registry_version + %s,
-                perm_version = perm_version + %s,
-                updated_at = NOW()
-            WHERE id = 1
-            RETURNING active_index_version, prev_index_version, registry_version, perm_version;
-            """,
-            (reg_delta, perm_delta),
-        )
-    ).fetchone()
-    if row is None:
-        if require_state:
-            raise RuntimeError("PostgreSQL gateway_runtime_state 未初始化，无法提交运行版本变更")
-        return None
-    raw_prev = row.get("prev_index_version")
-    return RuntimeVersionState(
-        active_index_version=str(row["active_index_version"]).strip(),
-        prev_index_version=str(raw_prev).strip() if raw_prev and str(raw_prev).strip() else None,
-        registry_version=int(row["registry_version"]),
-        perm_version=int(row["perm_version"]),
-    )
 
 
 async def _sync_after_commit(
@@ -217,7 +182,7 @@ async def upsert_server_in_db(
                     clean.description,
                 ),
             )
-            new_state = await _bump_runtime_version_in_tx(
+            new_state = await bump_runtime_version_in_tx(
                 conn, bump_registry=True, bump_perm=False, require_state=False
             )
 
@@ -321,7 +286,7 @@ async def delete_server_in_db(
             cur = await conn.execute("DELETE FROM mcp_server WHERE server_name = %s;", (name,))
             if cur.rowcount == 0:
                 raise FileNotFoundError(f"未找到服务: {name}")
-            new_state = await _bump_runtime_version_in_tx(
+            new_state = await bump_runtime_version_in_tx(
                 conn, bump_registry=True, bump_perm=False, require_state=False
             )
 
@@ -371,7 +336,7 @@ async def toggle_tool_enabled(
                     "UPDATE tool_registry SET is_enabled = %s, updated_at = NOW() WHERE tool_name = %s;",
                     (bool(enabled), tool_name),
                 )
-                new_state = await _bump_runtime_version_in_tx(conn, bump_registry=True, bump_perm=False)
+                new_state = await bump_runtime_version_in_tx(conn, bump_registry=True, bump_perm=False)
                 assert new_state is not None
 
         result = {
@@ -410,7 +375,7 @@ async def set_tool_require_approval(
                 )
                 if cur.rowcount == 0:
                     raise ValueError(f"tool_registry 中不存在工具: {tool_name}")
-                new_state = await _bump_runtime_version_in_tx(conn, bump_registry=True, bump_perm=False)
+                new_state = await bump_runtime_version_in_tx(conn, bump_registry=True, bump_perm=False)
                 assert new_state is not None
 
         result = {
@@ -476,7 +441,7 @@ async def set_tool_cache_config(
                     """,
                     (bool(cacheable), next_ttl, next_etype, next_earg, tool_name),
                 )
-                new_state = await _bump_runtime_version_in_tx(conn, bump_registry=True, bump_perm=False)
+                new_state = await bump_runtime_version_in_tx(conn, bump_registry=True, bump_perm=False)
                 assert new_state is not None
 
         result = {
@@ -528,7 +493,7 @@ async def set_tool_policy(
                     """,
                     (subject_type, clean_sid, clean_tool, effect),
                 )
-                new_state = await _bump_runtime_version_in_tx(conn, bump_registry=False, bump_perm=True)
+                new_state = await bump_runtime_version_in_tx(conn, bump_registry=False, bump_perm=True)
                 assert new_state is not None
 
         result = {
@@ -570,7 +535,7 @@ async def delete_tool_policy(
                     (subject_type, clean_sid, clean_tool),
                 )
                 deleted = int(cur.rowcount or 0)
-                new_state = await _bump_runtime_version_in_tx(conn, bump_registry=False, bump_perm=True)
+                new_state = await bump_runtime_version_in_tx(conn, bump_registry=False, bump_perm=True)
                 assert new_state is not None
 
         result = {

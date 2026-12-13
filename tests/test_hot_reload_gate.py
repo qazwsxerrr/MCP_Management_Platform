@@ -16,11 +16,9 @@ import uvicorn
 from fastmcp import FastMCP
 from psycopg.rows import dict_row
 
-from backend.control.evaluation.gate import evaluate_gate_decision
+from backend.control.evaluation.gate import evaluate_gate_decision, run_release_gate
 from backend.control.evaluation.retrieval import (
-    export_anomalies_from_call_log,
     resolve_extra_eval_snapshot_cases,
-    run_release_gate,
 )
 from backend.control.onboarding import bump_schema_version, compute_schema_hash
 from backend.control.registry import toggle_tool_enabled
@@ -32,8 +30,7 @@ from backend.core.database import (
     create_pg_pool,
     create_redis_client,
     create_reranker,
-    get_active_index_version,
-    get_prev_index_version,
+    get_runtime_state,
     resync_runtime_state_to_redis,
 )
 from backend.core.server_registry import get_gateway_policy_config
@@ -291,8 +288,9 @@ async def test_new_mcp_full_onboarding_pipeline_end_to_end(tmp_path: Path) -> No
         policy_engine=policy_engine,
     )
 
-    original_active = await get_active_index_version(pool, redis_client)
-    original_prev = await get_prev_index_version(pool, redis_client)
+    orig_state = await get_runtime_state(pool, redis_client)
+    original_active = orig_state.active_index_version
+    original_prev = orig_state.prev_index_version
     cand_ver: str | None = None
     release_handles: list[dict[str, str | None]] = []
     try:
@@ -319,7 +317,7 @@ async def test_new_mcp_full_onboarding_pipeline_end_to_end(tmp_path: Path) -> No
         assert cand_ver is not None
         assert staged["rewritten_offline"] == 1
         assert staged["added_tools"] == [tool_name]
-        assert await get_active_index_version(pool, redis_client) == original_active
+        assert (await get_runtime_state(pool, redis_client)).active_index_version == original_active
 
         # 线上检索完全看不到新工具；影子快照对 common 可见、对未授权 analyst 不可见
         ident_common = RequestIdentity(user_id="u_common", user_roles=("common",), trace_id="tr_iso_c")
@@ -442,7 +440,7 @@ async def test_new_mcp_full_onboarding_pipeline_end_to_end(tmp_path: Path) -> No
 
         # 秒级回滚：收回新工具并同步清理 policy 残留 + 广播 perm_version
         rb_res = await rollback_index_version(original_active, pool=pool, redis_client=redis_client)
-        assert await get_active_index_version(pool, redis_client) == original_active
+        assert (await get_runtime_state(pool, redis_client)).active_index_version == original_active
         assert rb_res["policies_deleted"] >= 1
         assert rb_res["perm_version"] is not None
         async with pool.connection() as conn:
@@ -458,7 +456,7 @@ async def test_new_mcp_full_onboarding_pipeline_end_to_end(tmp_path: Path) -> No
     finally:
         uv_server.should_exit = True
         await serve_task
-        if await get_active_index_version(pool, redis_client) != original_active:
+        if (await get_runtime_state(pool, redis_client)).active_index_version != original_active:
             await rollback_index_version(original_active, pool=pool, redis_client=redis_client)
         await cleanup_test_release_records(pool, release_handles)
         async with pool.connection() as conn:
@@ -512,8 +510,9 @@ async def test_re_onboarding_override_protection_schema_bump_rollback_and_toggle
         policy_engine=policy_engine,
     )
 
-    original_active = await get_active_index_version(pool, redis_client)
-    original_prev = await get_prev_index_version(pool, redis_client)
+    orig_state = await get_runtime_state(pool, redis_client)
+    original_active = orig_state.active_index_version
+    original_prev = orig_state.prev_index_version
     created_versions: list[str] = []
     release_handles: list[dict[str, str | None]] = []
     try:
@@ -579,7 +578,7 @@ async def test_re_onboarding_override_protection_schema_bump_rollback_and_toggle
             task="查询企业总账科目余额", entity="总账科目", action="read", identity=ident_common, use_cache=False
         )
         assert tool_name in _recalled_names(live_check.payload)
-        assert await get_active_index_version(pool, redis_client) == ver_b
+        assert (await get_runtime_state(pool, redis_client)).active_index_version == ver_b
 
         # 3. 模拟下游代码升级：改原始描述 + 新增必填参数 fiscal_year → 更新重纳入
         uv_server.should_exit = True
@@ -676,16 +675,10 @@ async def test_re_onboarding_override_protection_schema_bump_rollback_and_toggle
         )
         assert still_disabled["ok"] is False and still_disabled["error_type"] == "disabled"
         await toggle_tool_enabled(tool_name, enabled=True, pool=pool, redis_client=redis_client)
-
-        # 6. 验证 call_log 异常查询导出（3.6 -> 3.8）
-        export_path = tmp_path / "call_log_anomalies.json"
-        exported = await export_anomalies_from_call_log(output_path=export_path, hours=24, limit=20)
-        assert export_path.exists()
-        assert isinstance(exported["samples"], list)
     finally:
         uv_server.should_exit = True
         await serve_task
-        if await get_active_index_version(pool, redis_client) != original_active:
+        if (await get_runtime_state(pool, redis_client)).active_index_version != original_active:
             await rollback_index_version(original_active, pool=pool, redis_client=redis_client)
         await cleanup_test_release_records(pool, release_handles)
         async with pool.connection() as conn:

@@ -51,8 +51,8 @@ MCP_Management_Platform/
 │   ├── control/             # 控制面：服务注册与运行配置写入、下游监听同步、描述治理、候选快照、评测门禁、发布回滚与管理 API
 │   │   ├── api/             # 管理 REST/SSE 路由、异步任务、独立控制面应用装配 (app.py / unified_app.py)
 │   │   └── evaluation/      # 端到端检索评测、影子回放 (retrieval.py) 与指标门禁判定 (gate.py)
-│   ├── agent/               # LangGraph 智能体编排工厂 (graph.py) 与本地命令行入口 (cli.py)
-│   └── cli/                 # 运维命令入口：seed.py（显式初始化与密钥准备）、sync.py（同步/发布）、dev.py（Windows 控制面薄入口）
+│   ├── agent/               # LangGraph 智能体编排工厂 (graph.py)
+│   └── cli/                 # 仅保留开发与初始化入口：seed.py（显式初始化与密钥准备）、dev.py（Windows 控制面薄入口）
 ├── frontend/                # React + TypeScript + Vite 管理工作台（构建产物位于 frontend/dist）
 ├── mock_fleet/              # 独立下游被测 Mock MCP 服务（与网关保持真实网络/协议边界）
 │   ├── server.py            # FastMCP 100 工具下游服务入口 (:8002)
@@ -160,33 +160,25 @@ cd ..
 
 ---
 
-## 常用命令
+## 常用操作与命令
 
-### 运维与工具同步
+### 业务治理与对话（统一 Web 工作台）
+
+日常业务操作统一通过 Web 工作台（Docker 模式 <http://127.0.0.1:8000>，本机源码控制面默认 <http://127.0.0.1:8005>）发起，对应控制面 REST / SSE API（`/api/*`）与 LangGraph Agent Server：
+
+- **服务注册与同步**：在「服务与工具」或「发布治理」页发起下游拉取、描述整理与候选快照预入库；后台自动发现（`list_changed` 订阅 + 定时轮询）仅生成待治理候选，不自动切换正式版本。
+- **正式基线与发布门禁**　在「发布治理」页点击「生成基线」。系统仅对缺少检索入参且未命中缓存的题目调用真实 LLM 补采，再执行全量 Replay 并绑定基线。候选发布前同样执行全量 Replay，未通过门禁禁止发布。
+- **发布、回滚与快通道启停**：在「发布治理」「版本记录」「服务与工具」页执行原子发布、秒级回滚、工具启停与审批开关配置。
+- **流式对话与人工审批**：在「对话测试」页切换预设身份并完成含人工审批（HITL）的多轮工具调用。
+
+### 开发工具与夹具生成
 
 ```powershell
 # 重新生成 Mock 工具夹具与评测集
 .venv\Scripts\python.exe -m mock_fleet.generator
-
-# 拉取指定下游服务并构建隔离影子快照 / 放行 / 回滚 / 快通道启停 / 监听变更
-.venv\Scripts\python.exe -m backend.cli.sync --server mock_fleet
-.venv\Scripts\python.exe -m backend.cli.sync --promote <index_version>
-.venv\Scripts\python.exe -m backend.cli.sync --rollback
-.venv\Scripts\python.exe -m backend.cli.sync --toggle files_write_text --disable
-.venv\Scripts\python.exe -m backend.cli.sync --server mock_fleet --watch --poll-interval 60
 ```
 
-### 检索评测
-
-```powershell
-# 阶段 1：真实 LLM 端到端在线评测并冻结入参快照
-.venv\Scripts\python.exe -m backend.control.evaluation.retrieval --concurrency 4
-
-# 阶段 2：复用快照快速回放调参（不消耗上层 LLM Token）
-.venv\Scripts\python.exe -m backend.control.evaluation.retrieval --mode replay --concurrency 6
-```
-
-详见 [docs/evaluation_guide.md](docs/evaluation_guide.md)。
+评测机制与参数说明详见 [docs/evaluation_guide.md](docs/evaluation_guide.md)。
 
 ### 自动化测试
 

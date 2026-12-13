@@ -17,6 +17,7 @@ from fastmcp import FastMCP
 from fastmcp.dependencies import CurrentAccessToken, CurrentContext, CurrentHeaders, Depends
 from fastmcp.server.auth import AccessToken
 from fastmcp.server.context import Context
+from fastmcp.tools import Tool
 from loguru import logger
 from pydantic import BeforeValidator
 from starlette.requests import Request
@@ -83,6 +84,42 @@ def _current_identity(
 def _current_service(ctx: Context = CurrentContext()) -> GatewayService:
     """FastMCP 原生依赖：直接从 lifespan_context 获取网关服务实例。"""
     return ctx.lifespan_context["service"]
+
+
+async def search_tools_endpoint(
+    task: str,
+    entity: str,
+    action: ActionFilter = "any",
+    category: str | None = None,
+    identity: RequestIdentity = Depends(_current_identity),
+    service: GatewayService = Depends(_current_service),
+) -> dict[str, Any]:
+    """按通用任务能力意图检索当前用户权限可见的下游 MCP 工具，经混合召回与交叉重排后按能力域分组返回精简 Schema。
+    在需要外部资料、用户资源、媒体处理或系统操作，且当前对话尚未获取目标工具定义时调用；
+    打招呼、常识问答或纯文本处理无需调用。
+
+    Args:
+        task: 抽象的通用能力动作描述，只描述“做什么类型的操作”（如“读取网页正文”“检索仓库代码”“搜索公开图片”“查看数据表结构”）；必须剥离具体业务参数值（如具体搜索关键词、文件名、网址、地名、人名、服务名、ID、日期数字），只保留核心能力词，具体值留到 call_tool 传入
+        entity: 抽象的操作对象类别（如“网页”“本地文件”“代码仓库”“数据表”“日历”“地图地点”），不要填具体实例名称（如不要填“咖啡店”“山间湖泊”“guide.md”“search-api”）
+        action: 预期动作类型意图线索，可选 read / write / delete / any（仅作检索重排语义提示，不做硬过滤）
+        category: 可选业务域/主题线索（仅辅助召回与排序，不做硬过滤；不确定时留空，空召回时会返回当前可见的 available_categories）
+    """
+    return await service.handle_search_tools(
+        task=task, entity=entity, action=action, category=category, identity=identity
+    )
+
+
+def get_search_tools_openai_tool() -> dict[str, Any]:
+    """直接从数据面真实 search_tools 定义导出 OpenAI Function Calling 工具规范（零启动副作用，避免评测漂移）。"""
+    tool = Tool.from_function(search_tools_endpoint, name="search_tools")
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description or "",
+            "parameters": tool.parameters,
+        },
+    }
 
 
 def create_gateway_mcp(
@@ -171,28 +208,7 @@ def create_gateway_mcp(
         lifespan=gateway_lifespan,
     )
 
-    @mcp.tool(name="search_tools")
-    async def search_tools(
-        task: str,
-        entity: str,
-        action: ActionFilter = "any",
-        category: str | None = None,
-        identity: RequestIdentity = Depends(_current_identity),
-        service: GatewayService = Depends(_current_service),
-    ) -> dict[str, Any]:
-        """按通用任务能力意图检索当前用户权限可见的下游 MCP 工具，经混合召回与交叉重排后按能力域分组返回精简 Schema。
-        在需要外部资料、用户资源、媒体处理或系统操作，且当前对话尚未获取目标工具定义时调用；
-        打招呼、常识问答或纯文本处理无需调用。
-
-        Args:
-            task: 抽象的通用能力动作描述，只描述“做什么类型的操作”（如“读取网页正文”“检索仓库代码”“搜索公开图片”“查看数据表结构”）；必须剥离具体业务参数值（如具体搜索关键词、文件名、网址、地名、人名、服务名、ID、日期数字），只保留核心能力词，具体值留到 call_tool 传入
-            entity: 抽象的操作对象类别（如“网页”“本地文件”“代码仓库”“数据表”“日历”“地图地点”），不要填具体实例名称（如不要填“咖啡店”“山间湖泊”“guide.md”“search-api”）
-            action: 预期动作类型意图线索，可选 read / write / delete / any（仅作检索重排语义提示，不做硬过滤）
-            category: 可选业务域/主题线索（仅辅助召回与排序，不做硬过滤；不确定时留空，空召回时会返回当前可见的 available_categories）
-        """
-        return await service.handle_search_tools(
-            task=task, entity=entity, action=action, category=category, identity=identity
-        )
+    mcp.tool(name="search_tools")(search_tools_endpoint)
 
     @mcp.tool(name="describe_tool")
     async def describe_tool(

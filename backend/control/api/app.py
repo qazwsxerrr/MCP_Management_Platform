@@ -28,7 +28,7 @@ from psycopg_pool import AsyncConnectionPool
 from backend.control.api.jobs import GovernanceJobManager, JobConflictError
 from backend.control.api.routes_chat import router as chat_router
 from backend.control.api.routes_governance import router as governance_router
-from backend.control.evaluation.retrieval import EXTRA_CAPTURE_CACHE_PATH, SNAPSHOT_PATH
+from backend.control.evaluation.retrieval import EVAL_PATH, EXTRA_CAPTURE_CACHE_PATH, SNAPSHOT_PATH
 from backend.control.release import ReleaseConflictError, ReleaseGateBlockedError
 from backend.control.sync import DownstreamDiscoveryManager
 from backend.core.database import (
@@ -63,6 +63,7 @@ class WebApiContext:
     jobs: GovernanceJobManager
     snapshot_path: Path
     extra_cache_path: Path
+    eval_dataset_path: Path = EVAL_PATH
     downstream_watcher: DownstreamDiscoveryManager | None = None
 
 
@@ -103,6 +104,7 @@ def create_web_api_app(
     *,
     snapshot_path: Path | None = None,
     extra_cache_path: Path | None = None,
+    eval_dataset_path: Path | None = None,
     mount_frontend: bool = False,
     embedded_in_langgraph: bool = False,
     frontend_dist_dir: Path | None = None,
@@ -116,6 +118,7 @@ def create_web_api_app(
         setup_logging(settings.log_level)
         eff_snapshot_path = snapshot_path or SNAPSHOT_PATH
         eff_extra_cache_path = extra_cache_path or EXTRA_CAPTURE_CACHE_PATH
+        eff_eval_dataset_path = eval_dataset_path or EVAL_PATH
 
         pool = await create_pg_pool(settings)
         redis_client = await create_redis_client(settings)
@@ -145,6 +148,7 @@ def create_web_api_app(
                 jobs=jobs,
                 snapshot_path=eff_snapshot_path,
                 extra_cache_path=eff_extra_cache_path,
+                eval_dataset_path=eff_eval_dataset_path,
                 downstream_watcher=watcher,
             )
             logger.info("Web API 控制面与追踪服务初始化完成 (downstream_watcher={})", watcher is not None)
