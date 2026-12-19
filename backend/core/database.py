@@ -101,7 +101,7 @@ async def create_redis_client(settings: Settings | None = None) -> aioredis.Redi
 
 
 def create_embeddings(settings: Settings | None = None, *, chunk_size: int = 32) -> OpenAIEmbeddings:
-    """构造官方 OpenAIEmbeddings（关闭 tiktoken 预编码以兼容 BAAI/bge-m3 等非 OpenAI 端点）。"""
+    """构造官方 OpenAIEmbeddings（关闭 tiktoken 预编码并显式使用 float 格式，兼容 BAAI/bge-m3 等非 OpenAI 端点）。"""
     cfg = settings or get_settings()
     return OpenAIEmbeddings(
         model=cfg.embedding_model,
@@ -111,6 +111,7 @@ def create_embeddings(settings: Settings | None = None, *, chunk_size: int = 32)
         max_retries=2,
         request_timeout=60.0,
         check_embedding_ctx_length=False,
+        model_kwargs={"encoding_format": "float"},
     )
 
 

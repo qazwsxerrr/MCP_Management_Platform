@@ -34,3 +34,6 @@ frontend/dist/
 .idea/
 .DS_Store
 Thumbs.db
+
+# 本地文档（仅本地保留，不提交到仓库）
+/docs/
